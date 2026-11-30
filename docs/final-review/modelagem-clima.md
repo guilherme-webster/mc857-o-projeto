@@ -144,7 +144,8 @@ $$\text{multiplicador} = 1{,}0 + \text{ganho} \times \frac{0{,}1 - \text{água}}
    * Neutralizações (SC/VSC) reduzem o custo da parada, e Bandeira Vermelha permite troca gratuita instantânea.
 4. **Acidente Solo na Chuva (`weather_crash`):**
    * A cada fim de volta com água, sorteia chance de rodada sozinho:
-     $$\text{risco} = 0{,}0008 \times \text{água} \times \left(1 + \frac{2 \cdot \text{água}}{\text{compostura}}\right) \times \bigl(1 + 8 \cdot (1 - \text{relative\_grip})\bigr)$$
+     $$\text{risco} = 0{,}00045 \times \text{água} \times \left(1 + \frac{2 \cdot \text{água}}{\text{compostura}}\right) \times \bigl(1 + 8 \cdot (1 - \text{relative\_grip})\bigr)$$
+   * Base `assumed-weather-crash-v2` (antes 0,0008), ancorada no acréscimo de batidas sozinho das corridas molhadas de 2004–2024 (`scripts/analyze_wet_incidents.py`).
    * O risco dispara com pneu errado e é atenuado pela **compostura** do piloto. Abandonos solo podem acionar SC, VSC ou Bandeira Vermelha.
 
 ---

@@ -112,12 +112,20 @@ FUEL = "FUEL"
 #: 1,0) e o pneu adequado. O risco real por volta e
 #: ``base * agua * crash_multiplier(composto, agua, compostura)``: cresce com a
 #: agua e dispara com o pneu errado (``crash_multiplier``), e a compostura do
-#: piloto o atenua. Com pista seca (agua 0) nao ha risco. Hipotese ``assumed``,
-#: nao calibrada; escolhida pequena para "um pequeno impacto" -- em pista
-#: saturada da ordem de poucos por cento de chance por carro ao longo de uma
-#: corrida, mais com pneu errado. So atua no motor 2D, como o abandono mecanico.
-ASSUMED_WEATHER_CRASH_BASE_PER_LAP = 0.0008
-WEATHER_CRASH_PARAMETER_VERSION = "assumed-weather-crash-v1"
+#: piloto o atenua. Com pista seca (agua 0) nao ha risco. So atua no motor 2D,
+#: como o abandono mecanico.
+#:
+#: Ordem de grandeza ancorada no historico Trotman v128 (2004-2024,
+#: ``scripts/analyze_wet_incidents.py``): nas corridas molhadas os abandonos por
+#: batida sozinho (Accident, Spun off) passam de ~0,63 para ~1,9-2,1 por 1000
+#: voltas de carro. O motor nao tem batida sozinho em pista seca, entao a chuva
+#: deve acrescentar so a diferenca, ~1,3-1,45 por 1000 voltas: com a pista
+#: saturada, pneu certo e piloto neutro, ``0,00045 * 1 * 3`` da 1,35 por 1000
+#: voltas (~1,9 dos 20 carros em 71 voltas de chuva forte; a v1, 0,0008, dava
+#: ~3,4). Continua ``assumed``: a corrida molhada e inferida pelo ritmo e a
+#: amostra e pequena (15-25 abandonos).
+ASSUMED_WEATHER_CRASH_BASE_PER_LAP = 0.00045
+WEATHER_CRASH_PARAMETER_VERSION = "assumed-weather-crash-v2"
 
 #: Espacamento longitudinal (m) entre posicoes de largada no grid 2D. Cada
 #: carro fica numa posicao longitudinal distinta (fila escalonada, nao 2x2),
@@ -1503,7 +1511,10 @@ def simulate_2d_race(
                         "agua * crash_multiplier(composto, agua, compostura). "
                         "Cresce com a agua, dispara com o pneu errado, atenua "
                         "com a compostura; so com pista molhada. Hipotese "
-                        "assumed, nao calibrada."
+                        "assumed: a base reproduz o acrescimo de batidas "
+                        "sozinho das corridas molhadas de 2004-2024 no "
+                        "Trotman v128 (~1,35 por 1000 voltas com a pista "
+                        "saturada), nao uma calibracao."
                     ),
                 },
                 "tyre_temperature": (

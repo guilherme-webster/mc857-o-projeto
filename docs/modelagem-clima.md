@@ -95,6 +95,16 @@ Atualizado em 2026-11-06 (issue #119, ADR 0015).
   (`contact_multiplier`), o mesmo "contato × (1 + água)" do motor arquivado.
   Toque leve continua sem consequência e o dano não muda; em pista seca o
   resultado é idêntico ao anterior.
+- **Batida sozinho na chuva no 2D (#120, 2026-11-30):** base 0,00045 por volta
+  (`assumed-weather-crash-v2`; a v1 usava 0,0008). No Trotman 2004–2024
+  (`scripts/analyze_wet_incidents.py`; corrida molhada inferida pelo ritmo das
+  voltas mais rápidas, ≥ 7 % mais lento que o normal do circuito), as batidas
+  sozinho passam de 0,63 para ~1,9–2,1 por 1000 voltas de carro e as colisões
+  de 0,83 para 1,8 (×2,2). O motor não tem batida sozinho no seco, então a
+  chuva acrescenta só a diferença: 1,35 por 1000 voltas com a pista saturada,
+  pneu certo e piloto neutro, ~1,9 dos 20 carros em 71 voltas de chuva forte
+  (antes ~3,4). O ×2 do contato já bate com o ×2,2 das colisões. Essas
+  batidas aparecem na classificação com a causa `CONTACT`.
 - **Temperatura dos pneus no 2D (#120, 2026-11-23, para avaliação):**
   `domain/tyre_temperature.py` (`assumed-tyre-temperature-v1`). Janela de
   temperatura do asfalto por slick — SOFT 20–38 °C, MEDIUM 25–45 °C, HARD

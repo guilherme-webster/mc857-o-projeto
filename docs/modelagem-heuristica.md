@@ -415,7 +415,10 @@ Código em `domain/wet_tyres.py` (`ASSUMED_WET_TYRES`,
 - **No 2D** valem a mesma aderência, o mesmo desgaste e a mesma decisão. O
   contato espacial depende da água desde 2026-11-23: a chance de um impacto
   real virar abandono é multiplicada por (1 + água); toque leve continua sem
-  consequência.
+  consequência. A batida sozinho na chuva usa a base 0,00045 por volta
+  (`assumed-weather-crash-v2`, antes 0,0008): com a pista saturada dá 1,35
+  abandonos por 1000 voltas de carro, o acréscimo das corridas molhadas de
+  2004–2024 no Trotman (`scripts/analyze_wet_incidents.py`).
 - **Temperatura dos pneus (2D, para avaliação):** janela de temperatura do
   asfalto por slick e aquecimento do jogo novo após a parada
   (`domain/tyre_temperature.py`, `assumed-tyre-temperature-v1`; valores e
