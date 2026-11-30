@@ -66,7 +66,10 @@ Atualizado em 2026-11-06 (issue #119, ADR 0015).
   a borracha, pela distância que os carros percorrem **na pista**: 20 voltas
   de carro (`traffic_reference_cars`, o grid cheio) valem uma volta do pelotão
   e recuperam 8 % do que falta. A pit lane não conta, nem o que um carro anda
-  depois da bandeirada; um grid menor ou com abandonos emborracha menos. O
+  depois da bandeirada (na pane seca, só a parte do passo que o carro andou);
+  um grid menor ou com abandonos emborracha menos. A lavagem pela água é
+  composta: uma volta de referência saturada remove exatamente 30 % da
+  camada, qualquer que seja o passo (antes ~26 % com ticks de 0,2 s). O
   cronograma de chuva segue a volta do **líder**.
 - **Temperatura por circuito** (do PR #185): o asfalto seco tende a
   28 °C (`circuit:3`), 32 °C (`circuit:1`), 35 °C (`circuit:6`), 27 °C

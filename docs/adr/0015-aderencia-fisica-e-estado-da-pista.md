@@ -133,7 +133,12 @@ apenas no motor 2D, que avança a pista a cada tick (`LiveTrackCondition`).
   depois da bandeirada. Vinte voltas de carro (`traffic_reference_cars`, o
   grid cheio) equivalem à volta do pelotão do item 6, então com 20 carros a
   taxa por volta do líder não muda; um grid menor ou com abandonos emborracha
-  menos.
+  menos. Na pane seca conta só a parte do passo que o carro andou.
+- **Lavagem composta pela água**: uma volta de referência saturada remove
+  exatamente os 30 % do item 6, qualquer que seja o passo (como no PR #185).
+  A forma linear por tick lavava ~26 % por volta com passos de 0,2 s e mudava
+  com o tamanho do passo; com chuva forte a borracha passa a estabilizar em
+  ~0,18 em vez de ~0,20.
 - **Temperatura por circuito** (`assumed-circuit-track-temperature-v1`,
   trazida do PR #185): o asfalto seco tende a um valor por circuito
   (27-42 °C); fora da tabela, 35 °C. Valores escolhidos, não medidos.

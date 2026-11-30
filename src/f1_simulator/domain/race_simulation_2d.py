@@ -307,6 +307,25 @@ def _classification(states: dict[str, dict]) -> list[dict]:
     return rows
 
 
+def _on_track_distance_m(
+    motion: MotionIncrement, race_distance_m: float, fraction: float = 1.0
+) -> float:
+    """Metros deste passo que emborracham a pista (issue #119).
+
+    A pit lane nao conta e o que passa da bandeirada e cortado na linha (o
+    integrador pode cruzar a linha antes de interpolar a chegada). Quando o
+    carro fica sem combustivel no meio do passo, so a ``fraction`` realmente
+    percorrida conta, como no PR #185.
+    """
+
+    if motion.in_pit:
+        return 0.0
+    return min(
+        motion.distance_m * fraction,
+        max(0.0, race_distance_m - motion.start_distance_m),
+    )
+
+
 def simulate_2d_race(
     entrants: list[dict],
     geometry: TrackGeometry,
@@ -866,15 +885,11 @@ def simulate_2d_race(
                         round(live_track.humidity_pct, 1),
                     ]
                 )
-        if live_track is not None and not motion.in_pit:
-            # So a pista emborracha: a pit lane nao conta, e o que um carro anda
-            # depois da bandeirada tambem nao (a distancia e cortada na linha).
-            _pending_traffic_m += min(
-                motion.distance_m,
-                max(0.0, total_laps * lap_length_m - motion.start_distance_m),
-            )
-
+        race_distance_m = total_laps * lap_length_m
         if not usage_active:
+            # Sem consumo nao ha pane seca: o passo inteiro foi percorrido.
+            if live_track is not None:
+                _pending_traffic_m += _on_track_distance_m(motion, race_distance_m)
             return
         assert curvature is not None and reference_usage is not None
         did = car.driver_id
@@ -937,6 +952,9 @@ def simulate_2d_race(
                     Incident(fuel_retired[did], "mechanical", (did,))
                 )
             car.fuel_kg = max(0.0, car.fuel_kg - burned)
+        if live_track is not None:
+            # Depois da pane seca, ``fraction`` diz quanto do passo foi andado.
+            _pending_traffic_m += _on_track_distance_m(motion, race_distance_m, fraction)
         totals = usage_totals[did]
         totals["fuel_burned_kg"] += burned
         if tyre_active:

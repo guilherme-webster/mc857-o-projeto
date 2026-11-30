@@ -13,7 +13,11 @@ from f1_simulator.application.run_grid_simulation import (
     run_grid_simulation,
 )
 from f1_simulator.domain.fuel import FuelPlan
-from f1_simulator.domain.race_simulation_2d import GRID_ROW_SPACING_M, simulate_2d_race
+from f1_simulator.domain.race_simulation_2d import (
+    GRID_ROW_SPACING_M,
+    _on_track_distance_m,
+    simulate_2d_race,
+)
 from f1_simulator.domain.random_source import SeededRandomSource
 from f1_simulator.domain.speed_dynamics import (
     DEFAULT_CAR_PHYSICS,
@@ -34,6 +38,7 @@ from f1_simulator.domain.track_condition import (
     simulate_track_conditions,
     water_grip_factor,
 )
+from f1_simulator.domain.track_space import MotionIncrement
 from f1_simulator.domain.weather import (
     RainLevel,
     WeatherSegment,
@@ -241,6 +246,36 @@ class TrafficRubberTest(unittest.TestCase):
         self.assertEqual(live.rubber, ASSUMED_TRACK_CONDITION.initial_rubber)
         with self.assertRaises(ValueError):
             live.advance(0.2, 1, traffic_laps=-0.1)
+
+    def test_saturated_reference_lap_washes_the_documented_share_at_any_step(self):
+        # Lavagem composta (PR #185): uma volta de referencia (1,5 min) com a
+        # pista saturada remove exatamente ``rubber_wash_per_lap_saturated``,
+        # num passo so ou em 450 ticks de 0,2 s. Chuva forte mantem a agua em 1.
+        p = ASSUMED_TRACK_CONDITION
+        wet = WeatherState(90.0, 1.0)
+        one = LiveTrackCondition([HEAVY] * 3, initial_weather=wet)
+        many = LiveTrackCondition([HEAVY] * 3, initial_weather=wet)
+        one.advance(90.0, 1, traffic_laps=0.0)
+        for _ in range(450):
+            many.advance(0.2, 1, traffic_laps=0.0)
+        self.assertEqual((one.surface_water, many.surface_water), (1.0, 1.0))
+        expected = p.initial_rubber * (1 - p.rubber_wash_per_lap_saturated)
+        self.assertAlmostEqual(one.rubber, expected, places=12)
+        self.assertAlmostEqual(many.rubber, expected, places=9)
+
+    def test_only_the_driven_part_of_a_step_lays_rubber(self):
+        # Pit lane nao conta, a bandeirada corta o passo e, na pane seca, so a
+        # fracao percorrida conta (PR #185).
+        race = 3 * 400.0
+
+        def step(start, distance, in_pit=False):
+            return MotionIncrement(start, distance, 0.2, distance / 0.2, 0.0, 1.0, in_pit)
+
+        self.assertEqual(_on_track_distance_m(step(100.0, 12.0), race), 12.0)
+        self.assertEqual(_on_track_distance_m(step(100.0, 12.0, in_pit=True), race), 0.0)
+        self.assertEqual(_on_track_distance_m(step(race - 5.0, 12.0), race), 5.0)
+        self.assertEqual(_on_track_distance_m(step(race + 1.0, 12.0), race), 0.0)
+        self.assertAlmostEqual(_on_track_distance_m(step(100.0, 12.0), race, 0.25), 3.0)
 
     def test_engine_counts_track_distance_until_the_flag(self):
         # Um carro, largando ``GRID_ROW_SPACING_M`` atras da linha: o trafego

@@ -314,8 +314,13 @@ class LiveTrackCondition:
         ``rubber_gain_per_lap`` do que falta, em forma composta para que
         fatiar a mesma distancia em mais passos nao mude o total. ``None``
         mantem o ganho pelo tempo (uma volta de referencia do clima = uma
-        volta do pelotao), para quem chama sem conhecer os carros. A lavagem
-        pela agua continua pelo tempo nos dois casos.
+        volta do pelotao), para quem chama sem conhecer os carros.
+
+        A lavagem pela agua segue o tempo e tambem e composta (como no PR
+        #185): uma volta de referencia saturada remove exatamente
+        ``rubber_wash_per_lap_saturated`` da camada, qualquer que seja o passo.
+        A forma linear por passo lavava ~26% por volta com ticks de 0,2 s e
+        mudava com o tamanho do passo.
         """
         rain = self.rain_for_lap(lap)
         minutes = dt_s / 60.0
@@ -343,7 +348,9 @@ class LiveTrackCondition:
                 traffic_laps / p.traffic_reference_cars
             )
             self._rubber += gain * (1.0 - self._rubber)
-        self._rubber *= 1.0 - p.rubber_wash_per_lap_saturated * water * (minutes / self._weather_parameters.reference_lap_minutes)
+        self._rubber *= (1.0 - p.rubber_wash_per_lap_saturated) ** (
+            water * minutes / self._weather_parameters.reference_lap_minutes
+        )
         self._rubber = max(0.0, min(1.0, self._rubber))
         # Atualiza estado publico.
         self.rain = rain
