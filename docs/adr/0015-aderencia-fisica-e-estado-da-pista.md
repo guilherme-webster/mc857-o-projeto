@@ -1,9 +1,13 @@
 # 0015 - Aderência física e estado dinâmico da pista
 
-- Status: proposta
-- Data: 2026-11-06
+- Status: aceita
+- Data: 2026-11-06 (proposta); aceita em 2026-11-30
 - Responsável pela autorização: usuário, ao abrir a issue #119 e autorizar a
-  implementação nesta sessão
+  implementação nesta sessão; aceita pelo responsável da issue em
+  2026-11-30, depois da revisão do rascunho #185
+- Escopo atual: motor 2D. O motor por volta foi arquivado depois desta
+  decisão; as menções a ele (contexto e itens 7 e 8) são históricas (ver a
+  atualização de 2026-11-23)
 - Atualiza: [ADR 0010](0010-motor-fisico-de-velocidade-por-trecho.md), que
   derivava a velocidade de curva do ângulo entre pontos com um envelope global
   de 320/90 km/h; o restante do ADR 0010 (o tempo de volta emerge da física e
