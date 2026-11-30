@@ -1,9 +1,13 @@
 # 0015 - Aderência física e estado dinâmico da pista
 
-- Status: proposta
-- Data: 2026-11-06
+- Status: aceita
+- Data: 2026-11-06 (proposta); aceita em 2026-11-30
 - Responsável pela autorização: usuário, ao abrir a issue #119 e autorizar a
-  implementação nesta sessão
+  implementação nesta sessão; aceita pelo responsável da issue em
+  2026-11-30, depois da revisão do rascunho #185
+- Escopo atual: motor 2D. O motor por volta foi arquivado depois desta
+  decisão; as menções a ele (contexto e itens 7 e 8) são históricas (ver a
+  atualização de 2026-11-23)
 - Atualiza: [ADR 0010](0010-motor-fisico-de-velocidade-por-trecho.md), que
   derivava a velocidade de curva do ângulo entre pontos com um envelope global
   de 320/90 km/h; o restante do ADR 0010 (o tempo de volta emerge da física e
@@ -121,3 +125,29 @@ conhecidos pela calibração, artefato espelhado e erro contra as 24 voltas de
 referência) e `tests/test_track_condition.py` (âncoras de água, borracha,
 secagem por minuto e por temperatura, interpolação contra a física direta e os
 dois motores mais lentos na chuva). A suíte completa roda por `unittest`.
+
+## Atualização de 2026-11-23 (issue #119)
+
+O motor por volta foi arquivado; o item 6 passa a valer como descrito abaixo
+apenas no motor 2D, que avança a pista a cada tick (`LiveTrackCondition`).
+Água e temperatura continuam evoluindo pelo tempo simulado.
+
+- **Borracha pelo tráfego** (`assumed-track-condition-v2`): depositada pela
+  distância que os carros percorrem na pista, sem pit lane e sem o que andam
+  depois da bandeirada. Vinte voltas de carro (`traffic_reference_cars`, o
+  grid cheio) equivalem à volta do pelotão do item 6, então com 20 carros a
+  taxa por volta do líder não muda; um grid menor ou com abandonos emborracha
+  menos. Na pane seca conta só a parte do passo que o carro andou.
+- **Lavagem composta pela água**: uma volta de referência saturada remove
+  exatamente os 30 % do item 6, qualquer que seja o passo (como no PR #185).
+  A forma linear por tick lavava ~26 % por volta com passos de 0,2 s e mudava
+  com o tamanho do passo; com chuva forte a borracha passa a estabilizar em
+  ~0,18 em vez de ~0,20.
+- **Temperatura por circuito** (`assumed-circuit-track-temperature-v1`,
+  trazida do PR #185): o asfalto seco tende a um valor por circuito
+  (27-42 °C); fora da tabela, 35 °C. Valores escolhidos, não medidos.
+- **Cronograma de chuva pela volta do líder**, não pela do carro que
+  disparou o tick.
+
+Validação: `TrafficRubberTest` e `CircuitTemperatureTest` em
+`tests/test_track_condition.py`.

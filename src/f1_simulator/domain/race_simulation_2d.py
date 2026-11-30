@@ -307,6 +307,25 @@ def _classification(states: dict[str, dict]) -> list[dict]:
     return rows
 
 
+def _on_track_distance_m(
+    motion: MotionIncrement, race_distance_m: float, fraction: float = 1.0
+) -> float:
+    """Metros deste passo que emborracham a pista (issue #119).
+
+    A pit lane nao conta e o que passa da bandeirada e cortado na linha (o
+    integrador pode cruzar a linha antes de interpolar a chegada). Quando o
+    carro fica sem combustivel no meio do passo, so a ``fraction`` realmente
+    percorrida conta, como no PR #185.
+    """
+
+    if motion.in_pit:
+        return 0.0
+    return min(
+        motion.distance_m * fraction,
+        max(0.0, race_distance_m - motion.start_distance_m),
+    )
+
+
 def simulate_2d_race(
     entrants: list[dict],
     geometry: TrackGeometry,
@@ -799,6 +818,10 @@ def simulate_2d_race(
     # pista avanca uma unica vez por tick, independente de quantos carros
     # disparam _on_motion no mesmo passo.
     _last_weather_time_s = -1.0
+    # Distancia (m) percorrida na pista por todos os carros desde o ultimo
+    # avanco do clima: deposita a borracha no proximo avanco (issue #119). O
+    # atraso de um tick (dt_s) e desprezivel diante da escala da borracha.
+    _pending_traffic_m = 0.0
     # Snapshots do estado da pista por volta, para o resultado exportado.
     _live_track_snapshots: list[TrackState] = []
     # Serie temporal do estado da pista (agua, temperatura, borracha, umidade)
@@ -832,12 +855,22 @@ def simulate_2d_race(
     def _on_motion(car: CarSpaceState, motion: MotionIncrement) -> None:
         """Integre recursos e atualize o ritmo, antes dos eventos de serviço/volta."""
 
-        nonlocal _last_weather_time_s
+        nonlocal _last_weather_time_s, _pending_traffic_m
         # Avanca o clima uma unica vez por tick (todos os carros no mesmo passo
-        # compartilham o mesmo time_s).
+        # compartilham o mesmo time_s). O cronograma de chuva segue a volta do
+        # lider, nao a do carro que por acaso disparou o tick (um retardatario
+        # ou um carro nos boxes atrasaria a chuva para o pelotao inteiro).
         if live_track is not None and motion.time_s > _last_weather_time_s:
-            car_lap = max(1, int(car.distance_m // lap_length_m) + 1)
-            live_track.advance(motion.dt_s, car_lap)
+            leader_lap = min(
+                total_laps,
+                max(1, max(int(c.distance_m // lap_length_m) for c in cars) + 1),
+            )
+            live_track.advance(
+                motion.dt_s,
+                leader_lap,
+                traffic_laps=_pending_traffic_m / lap_length_m,
+            )
+            _pending_traffic_m = 0.0
             _last_weather_time_s = motion.time_s
             t_ms = motion.time_s * 1000.0
             if not _live_track_series or (
@@ -852,8 +885,11 @@ def simulate_2d_race(
                         round(live_track.humidity_pct, 1),
                     ]
                 )
-
+        race_distance_m = total_laps * lap_length_m
         if not usage_active:
+            # Sem consumo nao ha pane seca: o passo inteiro foi percorrido.
+            if live_track is not None:
+                _pending_traffic_m += _on_track_distance_m(motion, race_distance_m)
             return
         assert curvature is not None and reference_usage is not None
         did = car.driver_id
@@ -916,6 +952,9 @@ def simulate_2d_race(
                     Incident(fuel_retired[did], "mechanical", (did,))
                 )
             car.fuel_kg = max(0.0, car.fuel_kg - burned)
+        if live_track is not None:
+            # Depois da pane seca, ``fraction`` diz quanto do passo foi andado.
+            _pending_traffic_m += _on_track_distance_m(motion, race_distance_m, fraction)
         totals = usage_totals[did]
         totals["fuel_burned_kg"] += burned
         if tyre_active:
