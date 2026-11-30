@@ -151,3 +151,12 @@ apenas no motor 2D, que avança a pista a cada tick (`LiveTrackCondition`).
 
 Validação: `TrafficRubberTest` e `CircuitTemperatureTest` em
 `tests/test_track_condition.py`.
+
+## Atualização de 2026-11-30 (issue #120)
+
+A temperatura do asfalto passa a alterar a aderência dos pneus slick no
+motor 2D: cada composto tem uma janela de temperatura e o jogo novo montado
+nos boxes aquece com a distância (`domain/tyre_temperature.py`,
+`assumed-tyre-temperature-v1`, para avaliação). A consequência "a
+temperatura ainda não altera a aderência" deixa de valer; valores e
+medições em `docs/modelagem-clima.md`.
