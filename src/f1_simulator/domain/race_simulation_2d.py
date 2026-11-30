@@ -799,6 +799,10 @@ def simulate_2d_race(
     # pista avanca uma unica vez por tick, independente de quantos carros
     # disparam _on_motion no mesmo passo.
     _last_weather_time_s = -1.0
+    # Distancia (m) percorrida na pista por todos os carros desde o ultimo
+    # avanco do clima: deposita a borracha no proximo avanco (issue #119). O
+    # atraso de um tick (dt_s) e desprezivel diante da escala da borracha.
+    _pending_traffic_m = 0.0
     # Snapshots do estado da pista por volta, para o resultado exportado.
     _live_track_snapshots: list[TrackState] = []
     # Serie temporal do estado da pista (agua, temperatura, borracha, umidade)
@@ -832,12 +836,22 @@ def simulate_2d_race(
     def _on_motion(car: CarSpaceState, motion: MotionIncrement) -> None:
         """Integre recursos e atualize o ritmo, antes dos eventos de serviço/volta."""
 
-        nonlocal _last_weather_time_s
+        nonlocal _last_weather_time_s, _pending_traffic_m
         # Avanca o clima uma unica vez por tick (todos os carros no mesmo passo
-        # compartilham o mesmo time_s).
+        # compartilham o mesmo time_s). O cronograma de chuva segue a volta do
+        # lider, nao a do carro que por acaso disparou o tick (um retardatario
+        # ou um carro nos boxes atrasaria a chuva para o pelotao inteiro).
         if live_track is not None and motion.time_s > _last_weather_time_s:
-            car_lap = max(1, int(car.distance_m // lap_length_m) + 1)
-            live_track.advance(motion.dt_s, car_lap)
+            leader_lap = min(
+                total_laps,
+                max(1, max(int(c.distance_m // lap_length_m) for c in cars) + 1),
+            )
+            live_track.advance(
+                motion.dt_s,
+                leader_lap,
+                traffic_laps=_pending_traffic_m / lap_length_m,
+            )
+            _pending_traffic_m = 0.0
             _last_weather_time_s = motion.time_s
             t_ms = motion.time_s * 1000.0
             if not _live_track_series or (
@@ -852,6 +866,13 @@ def simulate_2d_race(
                         round(live_track.humidity_pct, 1),
                     ]
                 )
+        if live_track is not None and not motion.in_pit:
+            # So a pista emborracha: a pit lane nao conta, e o que um carro anda
+            # depois da bandeirada tambem nao (a distancia e cortada na linha).
+            _pending_traffic_m += min(
+                motion.distance_m,
+                max(0.0, total_laps * lap_length_m - motion.start_distance_m),
+            )
 
         if not usage_active:
             return
