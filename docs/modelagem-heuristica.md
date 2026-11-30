@@ -412,8 +412,17 @@ Código em `domain/wet_tyres.py` (`ASSUMED_WET_TYRES`,
   piloto serve como habilidade na chuva. Com 20 carros e 8 sementes em Mônaco,
   40 voltas: 1,6 abandonos por corrida no seco, 1,8 com chuva forte (voltas
   8-18) e 2,1 com garoa longa; paradas por carro sobem de 0,9 para 1,9.
-- **No 2D** valem a mesma aderência, o mesmo desgaste e a mesma decisão; o
-  contato espacial ainda não depende da água.
+- **No 2D** valem a mesma aderência, o mesmo desgaste e a mesma decisão. O
+  contato espacial depende da água desde 2026-11-23: a chance de um impacto
+  real virar abandono é multiplicada por (1 + água); toque leve continua sem
+  consequência.
+- **Temperatura dos pneus (2D, para avaliação):** janela de temperatura do
+  asfalto por slick e aquecimento do jogo novo após a parada
+  (`domain/tyre_temperature.py`, `assumed-tyre-temperature-v1`; valores e
+  medições em `docs/modelagem-clima.md`). Hipóteses sem proveniência; a
+  análise de 2024 (`docs/analise-pneus-2024.md`) não recomendava uma
+  penalidade universal de aquecimento, então o efeito sai em campo próprio
+  (`tyre_temperature_ms`) e pode ser desligado (`tyre_temperature=None`).
 
 ## 7. Volta de referência por circuito
 
@@ -548,10 +557,11 @@ próprios parâmetros, não números fixos.
   aderência (`domain/track_condition.py`, ADR 0015) que o motor físico
   converte em tempo pela geometria: pista saturada custa ~27% em Mônaco e
   ~19% em Monza com o pneu certo. Pneus de chuva, troca por clima e risco na
-  chuva estão na seção 6 (#120). A temperatura do asfalto evolui e acelera a
-  secagem, mas ainda não altera a aderência nem o desgaste (janela de
-  operação a combinar com a #104); o contato espacial do 2D não depende da
-  água.
+  chuva estão na seção 6 (#120). A temperatura do asfalto evolui, acelera a
+  secagem e, no 2D, define a janela de temperatura dos slicks e o
+  aquecimento após a troca (#120, para avaliação; o desgaste extra acima da
+  janela multiplica o desgaste por movimento da #104). O contato espacial do
+  2D depende da água.
 - **Volta física com erro de ~4,7% por pista.** O carro de referência
   (`car-physics-v1.json`) reproduz a mediana das voltas de referência, mas
   Zandvoort (curvas inclinadas) e Losail saem ~11-12% lentas e Monza (chicanes

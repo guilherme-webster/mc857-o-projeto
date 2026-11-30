@@ -90,6 +90,27 @@ Atualizado em 2026-11-06 (issue #119, ADR 0015).
   pista secando e mais acidentes e contatos com água e pneu errado
   (`domain/wet_tyres.py`; valores em `docs/modelagem-heuristica.md`, seção 6).
   A tela da corrida mostra a água e a temperatura do asfalto da volta do líder.
-- **Fora da integração:** a temperatura não altera a aderência nem o desgaste;
-  o controle de prova não reage diretamente à chuva (só aos incidentes); o
-  contato espacial do 2D não depende da água.
+- **Contato no 2D (#120, 2026-11-23):** com água na pista, a chance de um
+  impacto real virar abandono é multiplicada por `1 + água`
+  (`contact_multiplier`), o mesmo "contato × (1 + água)" do motor arquivado.
+  Toque leve continua sem consequência e o dano não muda; em pista seca o
+  resultado é idêntico ao anterior.
+- **Temperatura dos pneus no 2D (#120, 2026-11-23, para avaliação):**
+  `domain/tyre_temperature.py` (`assumed-tyre-temperature-v1`). Janela de
+  temperatura do asfalto por slick — SOFT 20–38 °C, MEDIUM 25–45 °C, HARD
+  30–55 °C; fora dela, 0,2 % de aderência por grau (teto 3 %) e, acima, 3 % a
+  mais de desgaste por grau (teto 1,5×). Um jogo novo montado nos boxes sai
+  com 3 % menos aderência, que cai com a distância (1,5 km) e cresce 3 % por
+  grau de asfalto abaixo de 35 °C (a chuva esfria a pista); a largada não
+  paga, por causa da volta de apresentação. O MEDIUM cobre todas as
+  temperaturas da tabela de circuitos, então a largada padrão não muda. O
+  tempo entra na fatia do pneu e sai também em separado em `speed_breakdown`:
+  `tyre_temperature_ms` (custo por volta no instante),
+  `tyre_temperature_fraction` (parte da fatia do pneu) e
+  `tyre_temperature_lost_ms` (tempo perdido na volta). O painel de
+  decomposição do frontend mostra só a fatia do pneu somada.
+  Medido em 25 voltas com 20 carros: a 27–28 °C só o aquecimento atua
+  (~0,35–0,4 s por troca); a 42 °C o SOFT fica acima da janela e a fatia do
+  pneu vai de 0,14 % para 0,41 % em média (máx. 1,05 %), ~5,8 s por carro.
+- **Fora da integração:** o controle de prova não reage diretamente à chuva
+  (só aos incidentes).
