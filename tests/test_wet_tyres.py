@@ -180,6 +180,34 @@ class WetRaceTest(unittest.TestCase):
         kinds = {a["kind"]: a for a in result["assumptions"]}
         self.assertIn("wet_tyres", kinds["track_condition"])
 
+    def test_rain_from_lap_one_keeps_the_field_on_wet_tyres_at_the_start(self):
+        # Regressao da issue #205 (corrigida em 01ed296): a pista ao vivo
+        # comecava seca mesmo com chuva desde a volta 1, e o pelotao largava de
+        # pneu de chuva numa pista "seca" e logo trocava para slick.
+        geometry = _fixture_geometry("circuit:3")
+        grid = tuple(GridEntry(f"driver:{i}", f"P{i}", "team:1", "Team") for i in range(6))
+        result = run_grid_simulation(
+            grid,
+            {entry.driver_id: attribute(entry.driver_id) for entry in grid},
+            RaceSetup(
+                total_laps=15,
+                track_id="circuit:3",
+                weather=(WeatherSegment(1, 10, RainLevel.LIGHT),),
+            ),
+            parameters=parameters(),
+            lap_length_m=geometry.lap_length_m,
+            rng=SeededRandomSource(3),
+            geometry=geometry,
+            race_control=None,
+        )
+        self.assertGreater(result["track_conditions"][0]["surface_water"], 0.0)
+        early = {car["compound"] for row in result["history"][:3] for car in row["cars"]}
+        self.assertTrue(early)
+        self.assertLessEqual(early, set(WET_COMPOUNDS))
+        # Agua na pista tambem pesa no contato (issue #120).
+        model = next(a for a in result["assumptions"] if "side_contact" in a)
+        self.assertTrue(model["side_contact"]["water_risk_active"])
+
     def test_a_dry_race_never_sees_wet_tyres(self):
         self.assertFalse(self._compounds(self._race(())) & set(WET_COMPOUNDS))
 
