@@ -121,3 +121,24 @@ conhecidos pela calibração, artefato espelhado e erro contra as 24 voltas de
 referência) e `tests/test_track_condition.py` (âncoras de água, borracha,
 secagem por minuto e por temperatura, interpolação contra a física direta e os
 dois motores mais lentos na chuva). A suíte completa roda por `unittest`.
+
+## Atualização de 2026-11-23 (issue #119)
+
+O motor por volta foi arquivado; o item 6 passa a valer como descrito abaixo
+apenas no motor 2D, que avança a pista a cada tick (`LiveTrackCondition`).
+Água e temperatura continuam evoluindo pelo tempo simulado.
+
+- **Borracha pelo tráfego** (`assumed-track-condition-v2`): depositada pela
+  distância que os carros percorrem na pista, sem pit lane e sem o que andam
+  depois da bandeirada. Vinte voltas de carro (`traffic_reference_cars`, o
+  grid cheio) equivalem à volta do pelotão do item 6, então com 20 carros a
+  taxa por volta do líder não muda; um grid menor ou com abandonos emborracha
+  menos.
+- **Temperatura por circuito** (`assumed-circuit-track-temperature-v1`,
+  trazida do PR #185): o asfalto seco tende a um valor por circuito
+  (27-42 °C); fora da tabela, 35 °C. Valores escolhidos, não medidos.
+- **Cronograma de chuva pela volta do líder**, não pela do carro que
+  disparou o tick.
+
+Validação: `TrafficRubberTest` e `CircuitTemperatureTest` em
+`tests/test_track_condition.py`.

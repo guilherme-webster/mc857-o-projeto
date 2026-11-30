@@ -55,11 +55,27 @@ Atualizado em 2026-11-06 (issue #119, ADR 0015).
   volta.
 - **Estado da pista** (`domain/track_condition.py`): a cada volta, a
   temperatura do asfalto acelera a evaporação; a água evolui; a temperatura se
-  aproxima de 35 °C (seca) ou até 12 °C abaixo (saturada); a borracha cresce
-  com o pelotão e a chuva a lava. Tudo vira um **fator de aderência** =
-  água × borracha. A água descreve a aderência com o pneu adequado: 0,81 com
-  água 0,3 (intermediário) e 0,69 saturada (pneu de chuva). Parâmetros
-  `assumed-track-condition-v1`.
+  aproxima da temperatura seca do circuito ou até 12 °C abaixo dela
+  (saturada); a borracha cresce com o pelotão e a chuva a lava. Tudo vira um
+  **fator de aderência** = água × borracha. A água descreve a aderência com o
+  pneu adequado: 0,81 com água 0,3 (intermediário) e 0,69 saturada (pneu de
+  chuva). Parâmetros `assumed-track-condition-v2`.
+- **Motor 2D** (atualizado em 2026-11-23, issue #119; o motor por volta foi
+  arquivado e não recebe estas mudanças): a pista avança a cada tick
+  (`LiveTrackCondition`). A água e a temperatura evoluem pelo tempo simulado;
+  a borracha, pela distância que os carros percorrem **na pista**: 20 voltas
+  de carro (`traffic_reference_cars`, o grid cheio) valem uma volta do pelotão
+  e recuperam 8 % do que falta. A pit lane não conta, nem o que um carro anda
+  depois da bandeirada; um grid menor ou com abandonos emborracha menos. O
+  cronograma de chuva segue a volta do **líder**.
+- **Temperatura por circuito** (do PR #185): o asfalto seco tende a
+  28 °C (`circuit:3`), 32 °C (`circuit:1`), 35 °C (`circuit:6`), 27 °C
+  (`circuit:13`), 36 °C (`circuit:14`) ou 42 °C (`circuit:69`); os demais
+  usam 35 °C. Valores escolhidos, não medidos
+  (`assumed-circuit-track-temperature-v1`); as premissas da corrida informam
+  a versão e se o circuito caiu no valor padrão (`temperature_fallback`). Em
+  pista seca a temperatura não muda o ritmo: só a secagem e o resfriamento
+  sob chuva.
 - **Tempo de volta:** o fator multiplica o `mu` do carro no motor físico; cada
   carro paga o tempo que a própria física perde naquela pista (pista de curvas
   lentas perde mais). Sai como `weather_ms` na decomposição do motor detalhado
