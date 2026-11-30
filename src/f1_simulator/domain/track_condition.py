@@ -35,7 +35,7 @@ registrada no repositorio.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import exp, isfinite
 from typing import Literal
 
@@ -149,6 +149,43 @@ class TrackConditionParameters:
 
 
 ASSUMED_TRACK_CONDITION = TrackConditionParameters()
+
+#: Temperatura do asfalto seco (graus C) por circuito, trazida do PR #185.
+#: Ordem de grandeza tipica de corrida, escolhida e nao medida: o projeto nao
+#: tem serie de temperatura de pista com proveniencia. Circuitos fora da
+#: tabela usam ``ASSUMED_TRACK_CONDITION.dry_track_temp_c`` (35 C). As chaves
+#: sao os ``circuit_id`` canonicos dos circuitos com fixture de geometria.
+ASSUMED_CIRCUIT_TEMPERATURES_C: dict[str, float] = {
+    "circuit:1": 32.0,
+    "circuit:3": 28.0,
+    "circuit:6": 35.0,
+    "circuit:13": 27.0,
+    "circuit:14": 36.0,
+    "circuit:69": 42.0,
+}
+CIRCUIT_TEMPERATURE_VERSION = "assumed-circuit-track-temperature-v1"
+
+
+def circuit_dry_temperature_c(circuit_id: str | None) -> float:
+    """Temperatura do asfalto seco do circuito, ou a padrao fora da tabela."""
+
+    return ASSUMED_CIRCUIT_TEMPERATURES_C.get(
+        circuit_id or "", ASSUMED_TRACK_CONDITION.dry_track_temp_c
+    )
+
+
+def circuit_track_condition(
+    circuit_id: str | None,
+    parameters: TrackConditionParameters = ASSUMED_TRACK_CONDITION,
+) -> TrackConditionParameters:
+    """``parameters`` com o asfalto seco tendendo a temperatura do circuito.
+
+    So ``dry_track_temp_c`` muda: agua, borracha e aderencia continuam as
+    mesmas hipoteses. A temperatura altera a secagem (evaporacao) e o
+    resfriamento sob chuva, nao o ritmo em pista seca.
+    """
+
+    return replace(parameters, dry_track_temp_c=circuit_dry_temperature_c(circuit_id))
 
 
 def water_grip_factor(

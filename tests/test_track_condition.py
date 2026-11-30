@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from f1_simulator.adapters.datasets.mock_track_geometry import MockTrackDatasetAdapter
@@ -22,10 +23,13 @@ from f1_simulator.domain.speed_dynamics import (
 )
 from f1_simulator.domain.strategy import NoStopStrategy, PlannedStopStrategy
 from f1_simulator.domain.track_condition import (
+    ASSUMED_CIRCUIT_TEMPERATURES_C,
     ASSUMED_TRACK_CONDITION,
     LiveTrackCondition,
     TrackConditionParameters,
     approximate_lap_time_ratio,
+    circuit_dry_temperature_c,
+    circuit_track_condition,
     rubber_grip_factor,
     simulate_track_conditions,
     water_grip_factor,
@@ -295,6 +299,55 @@ class TrafficRubberTest(unittest.TestCase):
 
         missing = traffic(NoStopStrategy()) - traffic(PlannedStopStrategy(1, ("HARD",)))
         self.assertAlmostEqual(missing, 80.0 / geometry.lap_length_m, delta=0.05)
+
+
+class CircuitTemperatureTest(unittest.TestCase):
+    """Temperatura do asfalto seco por circuito, trazida do PR #185."""
+
+    def test_known_circuits_use_the_table_and_others_the_default(self):
+        self.assertEqual(circuit_dry_temperature_c("circuit:3"), 28.0)
+        self.assertEqual(circuit_dry_temperature_c("circuit:69"), 42.0)
+        default = ASSUMED_TRACK_CONDITION.dry_track_temp_c
+        self.assertEqual(circuit_dry_temperature_c("circuit:999"), default)
+        self.assertEqual(circuit_dry_temperature_c(None), default)
+
+    def test_only_the_dry_temperature_changes(self):
+        condition = circuit_track_condition("circuit:69")
+        self.assertEqual(condition.dry_track_temp_c, 42.0)
+        self.assertEqual(
+            replace(condition, dry_track_temp_c=ASSUMED_TRACK_CONDITION.dry_track_temp_c),
+            ASSUMED_TRACK_CONDITION,
+        )
+
+    def test_engine_uses_and_reports_the_circuit_temperature(self):
+        grid = tuple(GridEntry(f"driver:{i}", f"P{i}", "team:1", "Team") for i in range(2))
+        attributes = {g.driver_id: attribute(g.driver_id) for g in grid}
+        geometry = small_geometry()
+
+        def run(track_id):
+            return run_grid_simulation(
+                grid,
+                attributes,
+                RaceSetup(total_laps=3, track_id=track_id),
+                parameters=parameters(),
+                lap_length_m=geometry.lap_length_m,
+                rng=SeededRandomSource(7),
+                geometry=geometry,
+                race_control=None,
+            )
+
+        for track_id, fallback in (("circuit:69", False), ("circuit:999", True)):
+            with self.subTest(track_id=track_id):
+                result = run(track_id)
+                expected = circuit_dry_temperature_c(track_id)
+                self.assertEqual(result["track_conditions"][0]["track_temp_c"], expected)
+                grip = next(
+                    a["grip"] for a in result["assumptions"] if a["kind"] == "track_condition"
+                )
+                self.assertEqual(grip["dry_track_temp_c"], expected)
+                self.assertEqual(grip["temperature_fallback"], fallback)
+                self.assertEqual(grip["temperature_source_kind"], "assumed")
+        self.assertIn("circuit:69", ASSUMED_CIRCUIT_TEMPERATURES_C)
 
 
 if __name__ == "__main__":
