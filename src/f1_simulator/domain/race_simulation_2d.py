@@ -87,6 +87,8 @@ from f1_simulator.domain.track_space import (
 )
 from f1_simulator.domain.tyres import TyreSet, tyre_penalty_ms
 from f1_simulator.domain.wet_tyres import (
+    ASSUMED_WET_TYRES,
+    contact_multiplier,
     crash_multiplier,
     relative_grip,
     wear_factor,
@@ -1230,6 +1232,13 @@ def simulate_2d_race(
         on_motion=_on_motion,
         check_cancelled=check_cancelled,
         contact_events=contact_events,
+        # Agua na pista: um impacto real tem mais chance de virar abandono
+        # (contato x (1 + agua), o mesmo multiplicador do #120).
+        contact_risk=(
+            (lambda: contact_multiplier(live_track.surface_water))
+            if live_track is not None
+            else None
+        ),
     )
 
     per_car: dict[str, list[float]] = {}
@@ -1396,11 +1405,16 @@ def simulate_2d_race(
                     "parameter_version": ASSUMED_CONTACT.version,
                     "detection": "projected_bodies",
                     "risk_basis": "one_consequence_per_physical_episode",
+                    "water_risk_active": live_track is not None,
+                    "contact_water_gain": ASSUMED_WET_TYRES.contact_water_gain,
                     "rationale": (
                         "Proximidade nao causa abandono. Contato geometrico e "
                         "avaliado uma vez por episodio; toque leve, dano e "
-                        "abandono dependem da aproximacao relativa. Limiares "
-                        "assumidos, nao calibrados com acidentes reais."
+                        "abandono dependem da aproximacao relativa. Com agua na "
+                        "pista, a chance de abandono de um impacto real e "
+                        "multiplicada por 1 + contact_water_gain * agua "
+                        "(issue #120). Limiares assumidos, nao calibrados com "
+                        "acidentes reais."
                     ),
                 },
                 "passing_opportunity": {
