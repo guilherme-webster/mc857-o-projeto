@@ -735,8 +735,76 @@ class ParametersView(UIView):
                 self._simulation_runner,
                 return_view=self,
                 on_done=self._open_simulated_race,
+                on_live_start=self._open_live_race,
             )
         )
+
+    def _open_live_race(
+        self, meta: dict, first_chunk: dict, track_payload: dict, live_poll
+    ):
+        """Abra a visualizacao ao vivo da 1a etapa com a trajetoria ja calculada.
+
+        Monta um ``race`` parcial com os metadados da pista (``track_space_2d``,
+        ``total_laps``) e a primeira fatia de trajetoria, e abre a ``TrackView``
+        em modo ``live``. As fatias seguintes chegam por ``apply_live_chunk`` e o
+        resultado completo por ``finish_live`` (a tela e preenchida no lugar,
+        sem ser recriada). Devolve a view para a tela de carregamento alimenta-la.
+        """
+
+        from frontend.arcade.track_view import TrackView
+
+        # A primeira fatia pode trazer dados nas chaves reservadas (paradas e
+        # estado da pista); separa-os da trajetoria para o grid e o clima iniciais.
+        series = dict(first_chunk)
+        first_pit_events = series.pop("__pit_events__", None)
+        first_weather = series.pop("__track_conditions__", None)
+        first_race_control = series.pop("__race_control__", None)
+        partial_race = {
+            "total_laps": meta.get("total_laps"),
+            "track_space_2d": meta.get("track_space_2d", {}),
+            "trajectories_2d": series,
+        }
+        if first_pit_events:
+            partial_race["pit_stop_events"] = first_pit_events
+        if first_weather:
+            partial_race["track_conditions_live"] = list(first_weather)
+        if first_race_control:
+            partial_race["race_control_by_lap"] = first_race_control.get(
+                "race_control_by_lap", []
+            )
+            partial_race["race_control_events"] = first_race_control.get(
+                "race_control_events", []
+            )
+            partial_race["contact_events_2d"] = first_race_control.get(
+                "contact_events_2d", []
+            )
+        pit_lane_2d = meta.get("pit_lane_2d")
+        if pit_lane_2d:
+            partial_race["pit_lane_2d"] = pit_lane_2d
+        # Grid de largada (piloto, equipe, posicao, pneu/combustivel iniciais):
+        # alimenta a classificacao ao vivo com nome, posicao ganha/perdida,
+        # composto e combustivel de partida.
+        starting_grid = meta.get("starting_grid")
+        if starting_grid:
+            partial_race["starting_grid"] = starting_grid
+        # Nome da pista (senao a tela mostra o ID "circuit:18").
+        track_reference = meta.get("track_reference")
+        if track_reference:
+            partial_race["track_reference"] = track_reference
+        # Decomposicao de velocidade: teto fisico por ponto e invariante por
+        # carro; as fatias por tick vem da trajetoria. Habilita o painel e a
+        # selecao de pilotos durante o ao vivo.
+        speed_profiles = meta.get("speed_profiles")
+        if speed_profiles:
+            partial_race["speed_profiles"] = speed_profiles
+        speed_breakdown = meta.get("speed_breakdown")
+        if speed_breakdown:
+            partial_race["speed_breakdown"] = speed_breakdown
+        view = TrackView(
+            track_payload, partial_race, notices=(), live=True, live_poll=live_poll
+        )
+        self.window.show_view(view)
+        return view
 
     def show_message(self, message: str, color) -> None:
         """Mostra um aviso na barra de status (ex.: simulacao abortada)."""
@@ -2364,7 +2432,11 @@ def backend_simulation_runner(
     plan: SimulationPlan,
     progress: Callable[[LaunchProgress], None],
     cancelled: Callable[[], bool] = lambda: False,
+    on_trajectory: Callable[[dict], None] = lambda series: None,
+    on_meta: Callable[[dict], None] = lambda meta: None,
 ) -> LaunchOutcome:
     """Runner de producao: roda o plano no backend HTTP configurado."""
 
-    return launch_plan(plan, HttpRaceClient(), progress, cancelled)
+    return launch_plan(
+        plan, HttpRaceClient(), progress, cancelled, on_trajectory, on_meta
+    )

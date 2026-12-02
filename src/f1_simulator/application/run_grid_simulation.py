@@ -240,6 +240,8 @@ def _run_2d(
     team_presets,
     team_preset_disclaimer,
     on_progress=None,
+    on_trajectory_chunk=None,
+    on_meta=None,
     check_cancelled=None,
 ) -> dict:
     """Execute o grid no motor 2D (ADR 0011) e monte o resultado da corrida."""
@@ -316,6 +318,8 @@ def _run_2d(
             fuel_plan.parameters.refuel_stops if fuel_plan is not None else None
         ),
         on_progress=on_progress,
+        on_trajectory_chunk=on_trajectory_chunk,
+        on_meta=on_meta,
         check_cancelled=check_cancelled,
     )
     result["speed_profiles"] = _speed_profiles_by_driver(
@@ -403,6 +407,8 @@ def run_grid_simulation(
     team_presets: Mapping[str, TeamPreset] | None = None,
     team_preset_disclaimer: str | None = None,
     on_progress: Callable[[int, int], None] | None = None,
+    on_trajectory_chunk: Callable[[dict], None] | None = None,
+    on_meta: Callable[[dict], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> dict:
     """Execute o grid no motor 2D (ADR 0011) sem conhecer arquivo, HTTP ou banco.
@@ -414,6 +420,11 @@ def run_grid_simulation(
     ultrapassagem e colisao emergem da fisica espacial. Este caso de uso prepara
     o cenario compartilhado (volta de referencia, plano de combustivel, pista) e
     delega a simulacao a ``_run_2d``. O motor detalhado por volta foi aposentado.
+
+    ``on_progress`` e ``on_trajectory_chunk`` sao callbacks puros repassados ao
+    motor: o primeiro informa a volta em curso; o segundo entrega fatias da
+    trajetoria conforme sao calculadas, para a borda transmitir um playback
+    incremental. Nenhum conhece HTTP ou tela.
 
     A ordem recebida em ``grid`` e a ordem de largada, começando em um. Quando
     ``setup.track_id`` existe em ``parameters.tracks``, seus parametros
@@ -563,6 +574,8 @@ def run_grid_simulation(
         team_presets=team_presets,
         team_preset_disclaimer=team_preset_disclaimer,
         on_progress=on_progress,
+        on_trajectory_chunk=on_trajectory_chunk,
+        on_meta=on_meta,
         check_cancelled=check_cancelled,
     )
     result["assumptions"] = [

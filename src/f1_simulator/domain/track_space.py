@@ -656,6 +656,7 @@ def integrate_field(
     pit_parameters: PitLaneParameters = PitLaneParameters(),
     on_pit_event=None,
     on_motion=None,
+    on_sample=None,
     check_cancelled=None,
     contact_events: list[dict] | None = None,
     contact_risk: Callable[[], float] | None = None,
@@ -666,6 +667,11 @@ def integrate_field(
     ``check_cancelled``, quando fornecido, e chamado a cada passo e pode
     interromper o calculo por excecao; o integrador nao conhece transporte ou
     persistencia e nao devolve uma corrida parcial como resultado completo.
+
+    ``on_sample(sample)``, quando fornecido, recebe cada ``FieldSample`` assim
+    que e produzido (o retrato inicial do grid e um por passo), permitindo que a
+    borda transmita o progresso espacial ao vivo. E observacao pura: nao muda a
+    fisica nem o ``samples`` devolvido ao final.
 
     A cada passo, um carro preso atras de outro mais lento na sua faixa tenta se
     deslocar para um lado livre e passar; a passagem acontece pela posicao, nao
@@ -736,6 +742,11 @@ def integrate_field(
     # Passo lateral maximo por iteracao: invariante no laco (constantes).
     max_step_lat = ASSUMED_LANE_CHANGE_MS * dt_s
     samples = [FieldSample(0.0, tuple(_frozen(c) for c in order))]
+    # ``on_sample`` recebe cada retrato assim que e produzido (o inicial e os do
+    # laco), para a borda transmitir a trajetoria enquanto a corrida corre. E
+    # observacao pura: nao altera o resultado e ``samples`` segue completo.
+    if on_sample is not None:
+        on_sample(samples[0])
     time_s = 0.0
     steps = 0
     contact_tracker = ContactTracker()
@@ -955,7 +966,10 @@ def integrate_field(
         else:
             contact_tracker.active.clear()
 
-        samples.append(FieldSample(time_s, tuple(_frozen(c) for c in order)))
+        sample = FieldSample(time_s, tuple(_frozen(c) for c in order))
+        samples.append(sample)
+        if on_sample is not None:
+            on_sample(sample)
         steps += 1
     return tuple(samples)
 

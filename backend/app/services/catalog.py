@@ -528,6 +528,8 @@ def run_grid(
     tournament_seed=None,
     stage_index=0,
     on_progress=None,
+    on_trajectory_chunk=None,
+    on_meta=None,
     cancellation=None,
 ):
     from f1_simulator.application.run_grid_simulation import (
@@ -567,6 +569,29 @@ def run_grid(
     rng = SeededRandomSource(seed).spawn("race")
     car_presets, car_preset_disclaimer, car_overrides = _car_presets()
     team_presets, team_preset_disclaimer = _team_presets()
+
+    # Nome da pista para a tela ao vivo (o motor nao conhece o catalogo): o
+    # servico injeta ``track_reference`` no primeiro ``meta``, com o nome
+    # calibrado quando o circuito existe no modelo, senao o ID canonico.
+    meta_callback = on_meta
+    if on_meta is not None:
+        model = _model_parameters()
+        track_entry = next(
+            (t for t in model.tracks if t.circuit_id == canonical_track_id), None
+        )
+        track_name = track_entry.name if track_entry is not None else canonical_track_id
+
+        def meta_callback(meta: dict, _inner=on_meta) -> None:  # noqa: E731
+            meta.setdefault(
+                "track_reference",
+                {
+                    "requested_track_id": track_id,
+                    "model_track_id": canonical_track_id,
+                    "model_track_name": track_name,
+                },
+            )
+            _inner(meta)
+
     try:
         result = run_grid_simulation(
             pairs,
@@ -585,6 +610,8 @@ def run_grid(
             team_presets=team_presets,
             team_preset_disclaimer=team_preset_disclaimer,
             on_progress=on_progress,
+            on_trajectory_chunk=on_trajectory_chunk,
+            on_meta=meta_callback,
             **({"check_cancelled": cancellation.check} if cancellation else {}),
         )
     except ValueError as error:

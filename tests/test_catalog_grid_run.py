@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import tempfile
 import unittest
@@ -150,6 +151,52 @@ class CatalogGridRunServiceTest(unittest.TestCase):
 
         self.assertEqual(raised.exception.status_code, 422)
         self.assertIn("track_id desconhecido", raised.exception.detail)
+
+    def test_stream_emits_trajectory_events_before_done(self) -> None:
+        # O endpoint SSE deve repassar as fatias de trajetoria como eventos
+        # ``trajectory``, para o playback incremental tocar antes do ``done``.
+        chunk = {"driver:1": [[0.0, 0.0, 0.0, 200.0, None]]}
+        final = {"total_laps": 5, "history": [], "trajectories_2d": {}}
+
+        meta = {"track_space_2d": {"width_m": 12.0}, "total_laps": 5}
+
+        def fake_run_grid(
+            *, on_progress, on_trajectory_chunk, on_meta, cancellation, **kwargs
+        ):
+            on_meta(meta)
+            on_progress(1, 5)
+            on_trajectory_chunk(chunk)
+            return final
+
+        request = RunGridRequest(setup={"total_laps": 5, "track_id": "circuit:1"})
+        with patch.object(catalog_router.catalog, "run_grid", side_effect=fake_run_grid):
+            response = catalog_router.run_grid_stream(request, x_run_id=None)
+            # ``StreamingResponse`` expoe ``body_iterator`` como iterador
+            # assincrono (o gerador sincrono e envolto em threadpool). Drena-o
+            # por asyncio e junta os pedacos num corpo SSE unico.
+            async def _collect() -> str:
+                parts = []
+                async for piece in response.body_iterator:
+                    parts.append(
+                        piece.decode() if isinstance(piece, bytes) else str(piece)
+                    )
+                return "".join(parts)
+
+            body = asyncio.run(_collect())
+
+        events = [
+            line[len("event:"):].strip()
+            for line in body.splitlines()
+            if line.startswith("event:")
+        ]
+        self.assertIn("meta", events)
+        self.assertIn("trajectory", events)
+        self.assertEqual(events[-1], "done")
+        # Ordem: meta antes de trajectory, trajectory antes de done.
+        self.assertLess(events.index("meta"), events.index("trajectory"))
+        self.assertLess(events.index("trajectory"), events.index("done"))
+        self.assertIn('"series"', body)
+        self.assertIn('"track_space_2d"', body)
 
     def test_v1_saved_grid_returns_409_with_rebuild_instruction(self) -> None:
         old_state = {

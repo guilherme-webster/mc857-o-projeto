@@ -166,10 +166,13 @@ def run_grid_stream(
 ) -> StreamingResponse:
     """Rode a corrida transmitindo o progresso por volta via SSE.
 
-    A simulacao roda numa thread e empurra ``(lap, total)`` numa fila a cada
-    volta; o gerador consome a fila e emite eventos ``progress``, fechando com
-    ``done`` (resultado completo) ou ``error``. O motor so recebe um callback
-    puro; HTTP e SSE ficam nesta borda.
+    A simulacao roda numa thread e empurra eventos numa fila; o gerador os
+    consome e emite via SSE: ``meta`` (``track_space_2d``/``total_laps``) uma vez
+    no inicio, ``progress`` (``lap``/``total``) a cada volta e ``trajectory``
+    (``series``) a cada fatia de trajetoria pronta, para o playback incremental
+    tocar enquanto a corrida ainda e calculada. Fecha com ``done`` (resultado
+    completo) ou ``error``/``cancelled``. O motor so recebe callbacks puros;
+    HTTP e SSE ficam nesta borda.
     """
 
     arguments = {
@@ -194,10 +197,24 @@ def run_grid_stream(
     def on_progress(lap: int, total: int) -> None:
         events.put(("progress", {"lap": lap, "total": total}))
 
+    def on_trajectory_chunk(chunk: dict) -> None:
+        # Fatia da trajetoria pronta: o cliente a acumula e o playback ja pode
+        # tocar o trecho enquanto o restante da corrida continua sendo calculado.
+        events.put(("trajectory", {"series": chunk}))
+
+    def on_meta(meta: dict) -> None:
+        # Metadados da pista (``track_space_2d``/``total_laps``), emitidos cedo
+        # para a tela ao vivo desenhar a faixa 2D desde o primeiro chunk.
+        events.put(("meta", meta))
+
     def worker() -> None:
         try:
             result = catalog.run_grid(
-                on_progress=on_progress, cancellation=cancellation, **arguments
+                on_progress=on_progress,
+                on_trajectory_chunk=on_trajectory_chunk,
+                on_meta=on_meta,
+                cancellation=cancellation,
+                **arguments,
             )
         except SimulationCancelled:
             events.put(("cancelled", {}))

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import time
 import urllib.error
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from queue import Empty, SimpleQueue
 from threading import Thread
 
@@ -268,6 +269,9 @@ class _BreakdownPanel:
         self.x = x
         self.y = y
 _SWITCH_BG = (46, 62, 80)
+# Botao desabilitado (modo ao vivo): fundo quase do fundo da tela e texto apagado.
+_DISABLED_BG = (28, 34, 42)
+_DISABLED_TEXT = (90, 98, 108)
 _PRIMARY_BG = (190, 30, 45)
 _PRIMARY_HOVER = (225, 45, 60)
 # Barra inferior: ordem da esquerda para a direita e largura de cada posicao.
@@ -445,6 +449,9 @@ class TrackView(arcade.View):
         stage_index: int = 1,
         list_view: arcade.View | None = None,
         saveable: bool = True,
+        live: bool = False,
+        live_poll: "Callable[[], None] | None" = None,
+        prebuilt: "dict | None" = None,
     ) -> None:
         """``notices`` sao avisos de quem disparou a corrida (origem do grid,
         opcoes ignoradas pelo motor), mostrados no canto superior direito.
@@ -452,9 +459,21 @@ class TrackView(arcade.View):
         Com ``tournament``, a view mostra a etapa ``stage_index`` e oferece o
         botao para a proxima etapa. O botao "Resultados" existe sempre: sem
         torneio, mostra a corrida avulsa como um torneio de uma etapa.
+
+        Com ``live`` (Opcao A), a corrida ainda esta sendo calculada: o
+        ``RacePlayback`` abre so com a trajetoria ja pronta, o relogio para na
+        borda do calculado (``live_edge_ms``) e os paineis que dependem do
+        resultado completo (classificacao, pneu, combustivel, bandeiras) ficam
+        ocultos ate ``apply_live_chunk``/``finish_live`` receberem o restante.
         """
 
         super().__init__()
+        self._live = live
+        # Enquanto ao vivo, a tela de carregamento ja nao recebe ``on_update``
+        # (esta view a substituiu), entao e ESTA view que precisa drenar a fila
+        # de eventos do backend a cada quadro. ``live_poll`` faz essa drenagem
+        # (fatias de trajetoria -> ``apply_live_chunk``; resultado -> ``finish_live``).
+        self._live_poll = live_poll
         self._tournament = tournament
         self._track_data = track
         # Lista de simulacoes salvas de onde a corrida foi aberta; sem ela, nao
@@ -465,6 +484,7 @@ class TrackView(arcade.View):
         # Corridas abertas das simulacoes salvas ja estao salvas: sem "Salvar".
         self._saveable = saveable
         self._stage_index = stage_index
+        self._track = track
         pts = sorted(track["track_points"], key=lambda p: p["sequence"])
         self._cum = [p["cumulative_distance_m"] for p in pts]
         self._pit_path = (race.get("pit_lane_2d") or {}).get("points", [])
@@ -483,25 +503,33 @@ class TrackView(arcade.View):
         self._lap_length = track["lap_length_m"]
         track_physical = track.get("speed_profile_physical")
 
-        self._playback = RacePlayback(race)
+        # ``prebuilt`` (transicao ao vivo -> completo): o playback e os lookups
+        # pesados ja foram montados numa thread; injeta-os prontos para o
+        # __init__ nao recalcular nada caro. Sem ele, monta como sempre.
+        if prebuilt is not None:
+            self._playback = prebuilt["playback"]
+            self._time_to_dist = prebuilt["time_to_dist"]
+            self._speed_lookup = prebuilt["speed_lookup"]
+        else:
+            self._playback = RacePlayback(race, live=live)
+            # Perfil fisico por piloto (ADR da modelagem de pista): converte a
+            # fracao de volta do RacePlayback em distancia na pista (reta rapida,
+            # curva lenta) e em velocidade km/h. Sem perfil, cai no linear.
+            per_driver = race.get("speed_profiles") or {}
+            self._time_to_dist = {}
+            self._speed_lookup = {}
+            for car in self._playback.cars:
+                profile = per_driver.get(car.driver_id, track_physical)
+                self._time_to_dist[car.driver_id] = _build_time_to_distance(
+                    self._cum, profile
+                )
+                self._speed_lookup[car.driver_id] = _build_speed_lookup(profile)
         self._total_laps = self._playback.total_laps
         self._color_by_driver = {
             car.driver_id: _PALETTE[i % len(_PALETTE)]
             for i, car in enumerate(self._playback.cars)
         }
         self._race_len_ms = self._playback.duration_ms
-        # Perfil fisico por piloto (ADR da modelagem de pista): converte a
-        # fracao de volta do RacePlayback em distancia na pista (reta rapida,
-        # curva lenta) e em velocidade km/h. Sem perfil, cai no linear.
-        per_driver = race.get("speed_profiles") or {}
-        self._time_to_dist = {}
-        self._speed_lookup = {}
-        for car in self._playback.cars:
-            profile = per_driver.get(car.driver_id, track_physical)
-            self._time_to_dist[car.driver_id] = _build_time_to_distance(
-                self._cum, profile
-            )
-            self._speed_lookup[car.driver_id] = _build_speed_lookup(profile)
         # Motor 2D: a corrida traz a trajetoria espacial (distancia + lateral por
         # instante). Com ela os carros andam lado a lado e ganham hitbox; sem
         # ela (motor detalhado ou corrida antiga) o desenho cai no circulo sobre
@@ -519,11 +547,28 @@ class TrackView(arcade.View):
         self._lane_px = 1.0
         # Corridas sem o modelo de massa (salvas antes dele ou rodadas sem
         # ``fuel-v1.json``) mantem a tabela de antes, sem colunas vazias.
-        self._show_fuel = self._playback.has_fuel
+        # No modo ao vivo o combustivel por volta ainda nao existe, mas o
+        # ``starting_grid`` (meta) ja indica se a corrida usa massa: reservar a
+        # largura final desde o inicio evita que a tabela e a pista se desloquem
+        # quando a corrida completa chega (transicao sem salto).
+        live_has_fuel = live and any(
+            isinstance(entry, dict) and entry.get("fuel_kg") is not None
+            for entry in (race.get("starting_grid") or [])
+        )
+        self._show_fuel = self._playback.has_fuel or live_has_fuel
         self._standings_width = (
             FUEL_STANDINGS_WIDTH if self._show_fuel else STANDINGS_WIDTH
         )
         self._fuel_scale_kg = _fuel_scale_kg(self._playback)
+        # No modo ao vivo nao ha ``fuel_states`` (history) para o medidor se
+        # escalar; usa a maior carga de largada do ``starting_grid`` do meta.
+        if self._fuel_scale_kg is None and live_has_fuel:
+            loads = [
+                entry["fuel_kg"]
+                for entry in (race.get("starting_grid") or [])
+                if isinstance(entry, dict) and entry.get("fuel_kg") is not None
+            ]
+            self._fuel_scale_kg = max(loads) if loads else None
         self._feed = RaceControlFeed(
             race, {car.driver_id: car.name for car in self._playback.cars}
         )
@@ -595,6 +640,19 @@ class TrackView(arcade.View):
         self._hud = arcade.Text(
             "", 20, 24, PRIMARY_TEXT_COLOR, 13, font_name="monospace"
         )
+        # Contador de progresso do calculo, no canto, enquanto a corrida ainda
+        # e computada (playback incremental, Opcao A): "voltas calculadas N/Y".
+        self._live_hint = arcade.Text("", 20, 0, _HEADER_COLOR, 12)
+        # Voltas ja calculadas pelo backend (vem dos eventos ``progress`` do
+        # stream, encaminhados pela tela de carregamento). (0, 0) ate o primeiro.
+        self._live_progress: tuple[int, int] = (0, 0)
+        # Resultado completo (``done``) guardado ao vivo, mas a montagem do
+        # ``history`` -- que congela o laco por um instante -- so acontece quando
+        # o usuario clica "Resultados"/"Pular pro fim" (``_ensure_full_applied``).
+        # Ate la a corrida de fundo toca com a classificacao parcial.
+        self._pending_full_race: dict | None = None
+        # Resultado disponivel: habilita os botoes do fim (ainda sem montar).
+        self._results_available = False
         self._notice_texts = [
             arcade.Text(notice, 0, 0, _HEADER_COLOR, 10, anchor_x="right")
             for notice in notices
@@ -1103,10 +1161,116 @@ class TrackView(arcade.View):
 
     def on_update(self, dt: float) -> None:
         self._drain_save_results()
+        # Ao vivo: puxa os eventos pendentes do backend (chunks novos, meta,
+        # resultado final). E o que mantem ``live_edge_ms`` crescendo e, no fim,
+        # chama ``finish_live`` (que apenas guarda o resultado e habilita os
+        # botoes -- a montagem do history e adiada para o clique do usuario).
+        if self._live and self._live_poll is not None:
+            self._live_poll()
         if self._paused:
             return
         step = dt * BASE_PLAYBACK_SPEED * self._speed * self._direction
-        self._elapsed = max(0.0, min(self._elapsed + step, self._race_len_ms))
+        # No modo ao vivo o teto do relogio e a BORDA do que ja foi calculado,
+        # nao o fim da corrida (que ainda nao existe): ao alcanca-la o playback
+        # para e espera o proximo chunk (pausa e espera, decisao de projeto).
+        ceiling = (
+            self._playback.live_edge_ms if self._playback.is_live else self._race_len_ms
+        )
+        self._elapsed = max(0.0, min(self._elapsed + step, ceiling))
+
+    def apply_live_chunk(self, chunk: Mapping[str, Sequence]) -> None:
+        """Anexe uma fatia de trajetoria recebida do backend (modo ao vivo).
+
+        Estende o ``RacePlayback`` e atualiza o teto do relogio; a reproducao
+        ja em curso passa a poder avancar ate a nova borda no proximo quadro.
+        """
+
+        # Estado da pista por tick (chave reservada): acumula no dict ``race``
+        # que o painel de clima le, para agua/temperatura/borracha/umidade
+        # variarem ao vivo. O playback ignora essa chave.
+        weather = chunk.get("__track_conditions__")
+        if weather:
+            series = self._race.setdefault("track_conditions_live", [])
+            series.extend(weather)
+        # Controle de prova e paradas acumulados: o motor manda o acumulado a
+        # cada chunk. Grava no dict ``race`` TODAS as fontes que o feed le
+        # (bandeiras por volta, eventos, contatos E paradas de box) e reconstroi
+        # o feed, para os logs aparecerem completos ao vivo -- iguais ao final.
+        race_control = chunk.get("__race_control__")
+        pit_events = chunk.get("__pit_events__")
+        if race_control is not None or pit_events is not None:
+            if race_control:
+                self._race["race_control_by_lap"] = race_control.get(
+                    "race_control_by_lap", []
+                )
+                self._race["race_control_events"] = race_control.get(
+                    "race_control_events", []
+                )
+                self._race["contact_events_2d"] = race_control.get(
+                    "contact_events_2d", []
+                )
+            if pit_events is not None:
+                # As entradas "Box: ..." do feed vem de ``pit_stop_events``.
+                self._race["pit_stop_events"] = list(pit_events)
+            self._feed = RaceControlFeed(
+                self._race,
+                {car.driver_id: car.name for car in self._playback.cars},
+            )
+        self._playback.extend_live(chunk)
+        self._race_len_ms = self._playback.duration_ms
+
+    def set_live_progress(self, lap: int, total: int) -> None:
+        """Atualize o contador de voltas ja calculadas (eventos ``progress``)."""
+
+        self._live_progress = (int(lap), int(total))
+
+    def finish_live(self, race: dict) -> None:
+        """Receba o resultado completo: so GUARDA e habilita os botoes do fim.
+
+        A montagem do ``history`` (que congela o laco por um instante) e ADIADA
+        para quando o usuario pedir -- ao clicar "Resultados" ou "Pular pro fim"
+        (``_ensure_full_applied``). Ate la, a corrida de fundo continua tocando
+        com a classificacao parcial (posicao/nome/km-h/combustivel da trajetoria)
+        e os botoes do fim deixam de estar desabilitados. Assim o engasgo, se
+        houver, cai numa transicao que o usuario iniciou, nao no meio do playback.
+        """
+
+        if self._pending_full_race is not None or not self._live:
+            return
+        self._pending_full_race = race
+        # Botoes do fim passam a valer (a classificacao completa so e montada ao
+        # clicar). O desenho dos botoes checa ``_results_available``.
+        self._results_available = True
+
+    def _ensure_full_applied(self) -> None:
+        """Monte e aplique o ``history`` completo, sob demanda (no clique).
+
+        Chamado por "Resultados"/"Pular pro fim": roda a montagem na hora. Como
+        a tela vai mudar/pular em seguida, o instante de processamento e natural.
+        Idempotente: so monta uma vez (``_live`` vira False ao aplicar).
+        """
+
+        race = self._pending_full_race
+        if race is None or not self._live:
+            return
+        full_cars = self._playback.build_full_cars(race)
+        elapsed_before = self._elapsed
+        self._playback.apply_full_cars(full_cars, race)
+        self._live = False
+        self._race = race
+        self._feed = RaceControlFeed(
+            race, {car.driver_id: car.name for car in self._playback.cars}
+        )
+        self._race_len_ms = self._playback.duration_ms
+        self._elapsed = min(elapsed_before, self._race_len_ms)
+        self._show_fuel = self._playback.has_fuel or self._show_fuel
+        self._fuel_scale_kg = _fuel_scale_kg(self._playback) or self._fuel_scale_kg
+        self._show_breakdown = self._playback.has_speed_breakdown
+
+    def _notices_text(self) -> tuple[str, ...]:
+        """Textos dos avisos atuais (para recriar a view final com os mesmos)."""
+
+        return tuple(t.text for t in self._notice_texts)
 
     @staticmethod
     def _in_rect(x, y, rect) -> bool:
@@ -1128,26 +1292,38 @@ class TrackView(arcade.View):
 
     def on_mouse_press(self, x, y, button, modifiers) -> None:
         x, y = self._logical_pointer(x, y)
-        if self._has_previous() and self._in_rect(x, y, self._prev_rect()):
-            self._open_previous()
-            return
-        if self._next_text is not None and self._in_rect(x, y, self._next_rect()):
-            self._open_next()
-            return
-        if self._list_view is not None and self._in_rect(x, y, self._next_rect()):
-            self.window.show_view(self._list_view)
-            return
-        if self._saveable and self._in_rect(x, y, self._switch_rect()):
-            self._save_race()
-            return
-        if self._in_rect(x, y, self._results_rect()):
-            self._open_results()
-            return
-        if self._in_rect(x, y, self._end_rect()):
-            self._elapsed = self._race_len_ms
-            self._paused = True
-            self._direction = 1
-            return
+        # Os botoes da barra inferior valem quando ha resultado: fora do modo ao
+        # vivo, ou ao vivo apos o ``done`` (``_results_available``). Resultados e
+        # "Pular pro fim" montam o history sob demanda (``_ensure_full_applied``)
+        # -- o instante de processamento cai aqui, numa transicao que o usuario
+        # iniciou, em vez de congelar o meio do playback. Selecao de pilotos e
+        # paineis de decomposicao valem sempre.
+        if not self._live or self._results_available:
+            if self._has_previous() and self._in_rect(x, y, self._prev_rect()):
+                self._ensure_full_applied()
+                self._open_previous()
+                return
+            if self._next_text is not None and self._in_rect(x, y, self._next_rect()):
+                self._ensure_full_applied()
+                self._open_next()
+                return
+            if self._list_view is not None and self._in_rect(x, y, self._next_rect()):
+                self.window.show_view(self._list_view)
+                return
+            if self._saveable and self._in_rect(x, y, self._switch_rect()):
+                self._ensure_full_applied()
+                self._save_race()
+                return
+            if self._in_rect(x, y, self._results_rect()):
+                self._ensure_full_applied()
+                self._open_results()
+                return
+            if self._in_rect(x, y, self._end_rect()):
+                self._ensure_full_applied()
+                self._elapsed = self._race_len_ms
+                self._paused = True
+                self._direction = 1
+                return
         if self._show_breakdown and self._press_breakdown(x, y):
             return
         if button == arcade.MOUSE_BUTTON_LEFT and self._start_standings_drag(x, y):
@@ -1669,11 +1845,58 @@ class TrackView(arcade.View):
             self._draw_label(self._hud, 20, 24)
             self._draw_label(self._help, 20, 6)
             self._draw_balloons()
+            # No modo ao vivo nao ha classificacao/bandeiras (dependem do
+            # resultado completo); a tela mostra so os carros correndo e um
+            # aviso de que a corrida ainda esta sendo calculada. Os botoes que
+            # dependem do fim tambem ficam ocultos ate ``finish_live``.
+            # A tela ao vivo e a MESMA do resultado final: classificacao, HUD,
+            # clima e bandeiras sao desenhados normalmente. As colunas que
+            # dependem do resultado completo (intervalo, pneu, combustivel)
+            # aparecem vazias ate o ``done`` preencher via ``finish_live``, mas
+            # posicao, nome e velocidade ja vem da trajetoria. O aviso de que a
+            # corrida ainda e calculada fica no rodape.
             self._draw_standings(height)
             if self._show_breakdown:
                 for panel in self._breakdown_panels:
                     self._draw_breakdown_panel(panel)
             self._draw_race_control(status, width, height)
+            if self._live:
+                # Os botoes do fim ficam DESABILITADOS enquanto a corrida e
+                # calculada; quando o resultado chega (``_results_available``)
+                # passam a valer, com a mesma posicao -- nada se desloca. O
+                # contador mostra o progresso enquanto o calculo nao termina.
+                disabled = not self._results_available
+                if disabled:
+                    done_laps, total_laps = self._live_progress
+                    if total_laps:
+                        self._live_hint.text = (
+                            f"Calculando… {done_laps}/{total_laps} voltas simuladas"
+                        )
+                    else:
+                        self._live_hint.text = "Calculando a corrida…"
+                    self._draw_label(self._live_hint, 20, 44)
+                if self._saveable:
+                    self._draw_button(
+                        self._switch_rect(),
+                        self._switch_text,
+                        self._switch_hover and not disabled,
+                        disabled=disabled,
+                    )
+                self._draw_button(
+                    self._end_rect(),
+                    self._end_text,
+                    self._end_hover and not disabled,
+                    disabled=disabled,
+                )
+                if self._results_text is not None:
+                    self._draw_button(
+                        self._results_rect(),
+                        self._results_text,
+                        self._results_hover and not disabled,
+                        primary=True,
+                        disabled=disabled,
+                    )
+                return
             if self._saveable:
                 self._draw_button(
                     self._switch_rect(), self._switch_text, self._switch_hover
@@ -1699,9 +1922,14 @@ class TrackView(arcade.View):
                 primary=True,
             )
 
-    def _draw_button(self, rect, text, hover, primary: bool = False) -> None:
+    def _draw_button(
+        self, rect, text, hover, primary: bool = False, disabled: bool = False
+    ) -> None:
         left, bottom, width, height = rect
-        if primary:
+        if disabled:
+            # Desabilitado (modo ao vivo): fundo apagado, sem realce de hover.
+            color = _DISABLED_BG
+        elif primary:
             color = _PRIMARY_HOVER if hover else _PRIMARY_BG
         else:
             color = _ROW_HOVER if hover else _SWITCH_BG
@@ -1709,9 +1937,14 @@ class TrackView(arcade.View):
         # Ajuste em unidades de design (minimo e tamanho base sao do canvas). O
         # tamanho resultante vai para _draw_label como o tamanho de design do rotulo.
         fit_button_text(text, width - 16, 13)
+        original = text.color
+        if disabled:
+            text.color = _DISABLED_TEXT
         self._draw_label(
             text, left + width / 2, bottom + height / 2, base_size=text.font_size
         )
+        if disabled:
+            text.color = original
 
     #: Ordem fixa dos fatores no painel: cada um ocupa sempre o mesmo slot, para
     #: a leitura em tempo real nao "dancar" quando um valor muda.

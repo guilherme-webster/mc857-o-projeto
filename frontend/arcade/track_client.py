@@ -210,13 +210,20 @@ def run_grid_stream(
     base_url: str = BASE_URL,
     on_progress: Callable[[int, int], None] = lambda lap, total: None,
     cancelled: Callable[[], bool] = lambda: False,
+    on_trajectory: Callable[[dict], None] = lambda series: None,
+    on_meta: Callable[[dict], None] = lambda meta: None,
 ) -> dict:
     """Rode o grid transmitindo o progresso por volta (SSE) e devolva a corrida.
 
-    Le o fluxo ``POST /catalog/grid/run/stream`` evento a evento: cada
-    ``progress`` chama ``on_progress(lap, total)``; ``done`` traz a corrida;
-    ``error`` vira ``BackendError``. O backend deve suportar cancelamento;
-    nao se recorre a uma execucao sincrona que nao possa ser interrompida.
+    Le o fluxo ``POST /catalog/grid/run/stream`` evento a evento: ``meta`` (uma
+    vez, no inicio) chama ``on_meta(meta)`` com ``track_space_2d``/``total_laps``
+    para a tela ao vivo desenhar a faixa 2D desde o primeiro chunk; cada
+    ``progress`` chama ``on_progress(lap, total)``; cada ``trajectory`` chama
+    ``on_trajectory(series)`` com uma fatia da trajetoria (``{driver_id:
+    [pontos]}``), para o playback incremental tocar antes do fim; ``done`` traz a
+    corrida; ``error`` vira ``BackendError``. O backend deve suportar
+    cancelamento; nao se recorre a uma execucao sincrona que nao possa ser
+    interrompida.
     """
 
     if cancelled():
@@ -256,6 +263,10 @@ def run_grid_stream(
             for event, data in _iter_sse(response):
                 if event == "progress":
                     on_progress(int(data["lap"]), int(data["total"]))
+                elif event == "meta":
+                    on_meta(data)
+                elif event == "trajectory":
+                    on_trajectory(data.get("series", {}))
                 elif event == "done":
                     result = data
                 elif event == "error":

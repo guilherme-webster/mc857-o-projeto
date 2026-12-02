@@ -64,6 +64,7 @@ from f1_simulator.domain.speed_dynamics import (
     CarPhysics,
     GripLapTimes,
     physics_for,
+    steady_lap,
 )
 from f1_simulator.domain.strategy import (
     FuelStatus,
@@ -172,7 +173,9 @@ def _lap_crossing_times_ms(
         if car.retired and not retired:
             retired = True
             retired_on = len(times_ms) + 1
-            retired_at_ms = (car.retired_time_s if car.retired_time_s is not None else sample.time_s) * 1000.0
+            retired_at_ms = (
+                car.retired_time_s if car.retired_time_s is not None else sample.time_s
+            ) * 1000.0
         prev = (sample.time_s, car.distance_m)
     return times_ms, retired, retired_on, retired_at_ms
 
@@ -192,31 +195,68 @@ def _trajectories_2d(
     """Trajetoria espacial por carro ao longo do tempo, comprimida p/ o frontend.
 
     Cada ponto e ``[t_ms, distance_m, lateral_m, speed_kmh, pit_distance_m,
-    fuel_kg, tyre_wear_laps]``. Campos de recursos ausentes são nulos.
-    O quinto campo é nulo na pista e é a distância no caminho aberto nos
-    boxes. Mudanças de fase preservam os dois lados da transição, inclusive
-    o início/fim do serviço, para a interpolação não apagar o tempo parado.
-    Posição longitudinal, deslocamento lateral e velocidade vêm do motor,
-    para o frontend exibi-los sem derivar de segmentos. A serie amostra os
-    retratos disponiveis a cada ``TRAJECTORY_SAMPLE_MS``, alem das transicoes,
-    do primeiro e do ultimo instante. A reproducao usa Hermite monotona na
-    pista e interpolacao linear nos boxes.
+    fuel_kg, tyre_wear_laps, speed_scale, delta_shares]``. Campos de recursos
+    ausentes são nulos. O quinto campo é nulo na pista e é a distância no
+    caminho aberto nos boxes. Os dois ultimos sao a decomposicao da velocidade
+    NO INSTANTE da amostra (``speed_scale`` e a reparticao das fatias
+    pneu/combustivel/clima/ruido/controle), para o frontend mostrar a
+    decomposicao por tick em vez de por volta; sao nulos quando a decomposicao
+    nao esta ativa. Mudanças de fase preservam os dois lados da transição,
+    inclusive o início/fim do serviço, para a interpolação não apagar o tempo
+    parado. Posição longitudinal, deslocamento lateral e velocidade vêm do
+    motor, para o frontend exibi-los sem derivar de segmentos. A serie amostra
+    os retratos disponiveis a cada ``TRAJECTORY_SAMPLE_MS``, alem das
+    transicoes, do primeiro e do ultimo instante. A reproducao usa Hermite
+    monotona na pista e interpolacao linear nos boxes.
 
     Formato de lista (``[t, d, lat, v, pit_d]``) em vez de dict por ponto para encolher
     o JSON; o frontend le por indice. O primeiro ponto (t=0) fixa o grid de
     largada; o ultimo fecha a serie na chegada ou no abandono.
     """
 
-    series: dict[str, list[list[float | None]]] = {did: [] for did in driver_ids}
-    # Instante do ultimo ponto emitido por carro: a amostragem e por CADENCIA
-    # TEMPORAL FIXA (``TRAJECTORY_SAMPLE_MS``), nao por limiar de distancia. O
-    # espacamento irregular da amostragem por limiar fazia o avanco por frame
-    # oscilar no frontend (stutter visual mesmo com velocidade constante); um
-    # passo de tempo uniforme reconstroi um movimento suave.
-    last_t: dict[str, float] = {did: None for did in driver_ids}
-    done: set[str] = set()
-    previous: dict[str, tuple[list, str]] = {}
+    streamer = _TrajectoryStreamer(driver_ids, race_distance_m)
+    for sample in samples:
+        streamer.feed(sample)
+    streamer.finish()
+    return streamer.series
 
+
+class _TrajectoryStreamer:
+    """Converte ``FieldSample`` em trajetoria comprimida, de forma incremental.
+
+    Mantem o mesmo criterio de amostragem de ``_trajectories_2d`` (cadencia fixa
+    de ``TRAJECTORY_SAMPLE_MS``, preservacao das transicoes de fase, fechamento
+    por abandono/chegada), mas processa os retratos UM A UM em ``feed``, sem
+    exigir a sequencia inteira de antemao. Isso permite emitir a trajetoria em
+    fatias de tempo enquanto a corrida ainda e calculada (playback incremental):
+    alimentar os retratos em ordem e drenar ``take_new`` por janela reconstroi
+    exatamente a mesma serie que o processamento de uma vez so -- a equivalencia
+    e por construcao, pois a logica de amostragem e unica.
+
+    O estado por carro (``last_t``, ``previous``, ``done``) atravessa as fatias,
+    entao um ponto emitido perto da borda de uma janela nao e perdido nem
+    duplicado na seguinte.
+    """
+
+    def __init__(self, driver_ids: list[str], race_distance_m: float) -> None:
+        self.series: dict[str, list[list[float | None]]] = {
+            did: [] for did in driver_ids
+        }
+        self._driver_ids = driver_ids
+        self._race_distance_m = race_distance_m
+        # Instante do ultimo ponto emitido por carro: a amostragem e por CADENCIA
+        # TEMPORAL FIXA (``TRAJECTORY_SAMPLE_MS``), nao por limiar de distancia. O
+        # espacamento irregular da amostragem por limiar fazia o avanco por frame
+        # oscilar no frontend (stutter visual mesmo com velocidade constante); um
+        # passo de tempo uniforme reconstroi um movimento suave.
+        self._last_t: dict[str, float | None] = {did: None for did in driver_ids}
+        self._done: set[str] = set()
+        self._previous: dict[str, tuple[list, str]] = {}
+        # Marca de corte por carro: o indice do primeiro ponto ainda nao
+        # drenado por ``take_new``. Permite emitir so o segmento novo numa fatia.
+        self._taken: dict[str, int] = {did: 0 for did in driver_ids}
+
+    @staticmethod
     def _phase(car) -> str:
         if car.pit_state is None:
             return "track"
@@ -224,7 +264,8 @@ def _trajectories_2d(
             return "service"
         return "out" if car.pit_state.serviced else "in"
 
-    def _point(t_ms: float, car) -> list[float | None]:
+    @staticmethod
+    def _point(t_ms: float, car) -> list:
         bd = car.speed_breakdown
         return [
             round(t_ms, 1),
@@ -241,48 +282,71 @@ def _trajectories_2d(
             bd.get("grip_factor") if bd is not None else None,
         ]
 
-    def _push(did: str, point: list[float | None]) -> None:
-        series[did].append(point)
-        last_t[did] = point[0]
+    def _push(self, did: str, point: list[float | None]) -> None:
+        self.series[did].append(point)
+        self._last_t[did] = point[0]
 
-    for sample in samples:
+    def feed(self, sample: FieldSample) -> None:
+        """Processe um retrato, acrescentando os pontos amostrados que ele gera."""
+
         t_ms = sample.time_s * 1000.0
         for car in sample.cars:
             did = car.driver_id
-            if did in done:
+            if did in self._done:
                 continue
-            phase = _phase(car)
-            if not series[did]:
-                _push(did, _point(t_ms, car))  # grid de largada (t=0)
-                previous[did] = (_point(t_ms, car), phase)
+            phase = self._phase(car)
+            if not self.series[did]:
+                self._push(did, self._point(t_ms, car))  # grid de largada (t=0)
+                self._previous[did] = (self._point(t_ms, car), phase)
                 continue
-            if car.retired or car.distance_m >= race_distance_m:
+            if car.retired or car.distance_m >= self._race_distance_m:
                 stop_ms = (
                     car.retired_time_s * 1000
                     if car.retired_time_s is not None
                     else t_ms
                 )
-                _push(did, _point(stop_ms, car))
-                done.add(did)
+                self._push(did, self._point(stop_ms, car))
+                self._done.add(did)
                 continue
-            point = _point(t_ms, car)
-            prior, prior_phase = previous[did]
-            previous[did] = (point, phase)
+            point = self._point(t_ms, car)
+            prior, prior_phase = self._previous[did]
+            self._previous[did] = (point, phase)
             # Troca de fase (pista/boxes): preserva os dois lados da transicao,
             # senao a interpolacao apagaria o tempo parado no serviço.
             if phase != prior_phase:
-                if prior[0] > last_t[did]:
-                    _push(did, prior)
-                _push(did, point)
+                if prior[0] > self._last_t[did]:
+                    self._push(did, prior)
+                self._push(did, point)
                 continue
             # Cadencia fixa: emite um ponto a cada ``TRAJECTORY_SAMPLE_MS``.
-            if t_ms - last_t[did] >= TRAJECTORY_SAMPLE_MS - 1e-6:
-                _push(did, point)
-    # Fecha a serie no ultimo instante conhecido de quem nao abandonou.
-    for did in driver_ids:
-        if did not in done and previous.get(did) and previous[did][0][0] > last_t[did]:
-            _push(did, previous[did][0])
-    return series
+            if t_ms - self._last_t[did] >= TRAJECTORY_SAMPLE_MS - 1e-6:
+                self._push(did, point)
+
+    def finish(self) -> None:
+        """Feche a serie no ultimo instante conhecido de quem nao abandonou."""
+
+        for did in self._driver_ids:
+            prev = self._previous.get(did)
+            if did not in self._done and prev and prev[0][0] > self._last_t[did]:
+                self._push(did, prev[0])
+
+    def take_new(self) -> dict[str, list[list[float | None]]]:
+        """Devolva e consuma os pontos acrescentados desde a ultima chamada.
+
+        Um chunk de trajetoria para a borda emitir ao vivo. Concatenar todos os
+        ``take_new`` (e o ultimo, apos ``finish``) reproduz ``series`` inteira.
+        """
+
+        chunk: dict[str, list[list[float | None]]] = {}
+        for did in self._driver_ids:
+            points = self.series[did]
+            start = self._taken[did]
+            if start < len(points):
+                chunk[did] = points[start:]
+                self._taken[did] = len(points)
+            else:
+                chunk[did] = []
+        return chunk
 
 
 def _classification(states: dict[str, dict]) -> list[dict]:
@@ -311,7 +375,9 @@ def _classification(states: dict[str, dict]) -> list[dict]:
             "status": s["status"],
             "compound": s["compound"],
             "tyre_age_laps": s["tyre_age_laps"],
-            "tyre_wear_laps": round(s["tyre_wear_laps"], 6) if s["tyre_wear_laps"] is not None else None,
+            "tyre_wear_laps": round(s["tyre_wear_laps"], 6)
+            if s["tyre_wear_laps"] is not None
+            else None,
             "stops_made": s["stops_made"],
             "retirement_cause": s["retirement_cause"],
             "blocked_laps": 0,
@@ -370,6 +436,9 @@ def simulate_2d_race(
     usage_parameters: DynamicUsageParameters = DynamicUsageParameters(),
     pit_planning: SpatialPitPlanningParameters = SpatialPitPlanningParameters(),
     on_progress: Callable[[int, int], None] | None = None,
+    on_trajectory_chunk: Callable[[dict], None] | None = None,
+    on_meta: Callable[[dict], None] | None = None,
+    trajectory_chunk_window_s: float = 30.0,
     check_cancelled: Callable[[], None] | None = None,
 ) -> dict:
     """Simule a corrida no motor 2D e devolva ``history`` + ``classification``.
@@ -419,6 +488,18 @@ def simulate_2d_race(
     default), o pelotao larga parado e acelera pela propria fisica; ``False``
     mantem a largada de regime do ADR 0010.
 
+    ``on_trajectory_chunk(chunk)``, quando fornecido, recebe fatias da trajetoria
+    comprimida em janelas de ``trajectory_chunk_window_s`` de tempo SIMULADO,
+    para a borda transmitir o playback enquanto a corrida ainda e calculada. Cada
+    ``chunk`` tem o mesmo formato de ``trajectories_2d`` (``{driver_id: [pontos]}``)
+    e traz so os pontos novos daquela janela; concatenar os chunks na ordem
+    reproduz exatamente ``result["trajectories_2d"]``. O callback e puro: o nucleo
+    nao conhece HTTP nem a tela. Sem ele, nada e emitido e o resultado e identico.
+
+    ``on_meta(meta)``, quando fornecido, e chamado UMA vez no inicio (antes do
+    laco) com ``{"track_space_2d", "total_laps"}`` -- metadados derivados so da
+    geometria, para a tela ao vivo desenhar a faixa 2D desde o primeiro chunk.
+
     Cada efeito ausente simplesmente nao atua.
     """
 
@@ -429,10 +510,25 @@ def simulate_2d_race(
     )
     lap_length_m = track.lap_length_m
 
+    # Metadados espaciais da pista: derivados so da geometria, conhecidos ANTES
+    # do laco. A borda os emite cedo (``on_meta``) para a tela ao vivo (Opcao A)
+    # desenhar a faixa 2D ja no primeiro chunk, em vez de esperar o resultado.
+    track_space_2d = {
+        "width_m": track.width_m,
+        "xy_per_metre": track.xy_per_metre,
+        "car_length_m": ASSUMED_CAR_LENGTH_M,
+        "car_width_m": ASSUMED_CAR_WIDTH_M,
+        "lap_length_m": lap_length_m,
+    }
+
     tyre_active = compounds is not None and track_params is not None
     usage_active = tyre_active or fuel is not None
     curvature = curvature_profile(geometry) if usage_active else None
-    reference_usage = usage_reference(geometry, curvature, base_physics, usage_parameters) if usage_active else None
+    reference_usage = (
+        usage_reference(geometry, curvature, base_physics, usage_parameters)
+        if usage_active
+        else None
+    )
     pit_active = tyre_active and model_parameters is not None
     # Boxes a meia-largura da pista mais a folga declarada em PitLaneParameters.
     pit_lane = (
@@ -453,6 +549,27 @@ def simulate_2d_race(
             entry_distance_m=pit_lane.entry_distance_m - ramp_offset,
             exit_distance_m=pit_lane.exit_distance_m + ramp_offset,
         )
+
+    # Metadados espaciais (pista + pit lane) sao derivados so da geometria,
+    # conhecidos ANTES do laco. A borda os emite cedo (``on_meta``) para a tela
+    # ao vivo (Opcao A) desenhar a faixa 2D e a pit lane ja no primeiro chunk,
+    # em vez de esperar o resultado completo. O ``pit_lane_2d`` tem o mesmo
+    # formato do campo homonimo do resultado.
+    pit_lane_2d = (
+        {
+            "points": [list(point) for point in pit_lane.points],
+            "entry_distance_m": pit_lane.entry_distance_m,
+            "exit_distance_m": pit_lane.exit_distance_m,
+            "service_distance_m": pit_lane.service_distance_m,
+            "length_m": pit_lane.length_m,
+        }
+        if pit_lane is not None
+        else None
+    )
+    # ``on_meta`` e emitido mais abaixo, depois que nomes, grid e compostos de
+    # largada dos entrantes forem montados, para a classificacao ao vivo ja ter
+    # piloto, equipe, posicao de largada e combustivel/pneu inicial.
+
     refuel_mode = pit_active and fuel is not None and fuel.parameters.refuelling_allowed
     pit_events: list[dict] = []
     pending_compounds: dict[str, str] = {}
@@ -609,6 +726,81 @@ def simulate_2d_race(
 
     cars_by_id = {car.driver_id: car for car in cars}
 
+    # Metadados da corrida para a tela ao vivo (Opcao A): alem da geometria,
+    # os dados de largada que a classificacao parcial precisa (piloto, equipe,
+    # posicao de largada, pneu e combustivel iniciais). O ``starting_grid`` tem
+    # o mesmo formato do campo homonimo do resultado, para o frontend montar os
+    # ``CarTimeline`` ao vivo com nome, grid e composto/combustivel de largada.
+    if on_meta is not None:
+        # Decomposicao de velocidade ao vivo: o invariante por carro (teto de
+        # reta, aceleracao, volta de referencia, atributos) e conhecido antes do
+        # laco; as fatias por tick ja viajam na trajetoria. ``laps`` (registro
+        # por volta) vai vazio -- o leitor usa a trajetoria enquanto ao vivo. O
+        # ``speed_profiles`` (teto fisico por ponto) habilita o painel; o motor
+        # o recalcula identico ao final, so que cedo, para o ao vivo.
+        def _attrs_echo(did: str) -> dict | None:
+            attrs = attributes_by_id.get(did)
+            if attrs is None:
+                return None
+            return {
+                "archetype": attrs.archetype,
+                "pace_offset_pct": attrs.pace_offset_pct,
+                "consistency_factor": attrs.consistency_factor,
+                "tyre_management_factor": attrs.tyre_management_factor,
+                "aggression": attrs.aggression,
+                "composure": attrs.composure,
+                "v_max_kmh": getattr(attrs, "v_max_kmh", 338.0) or 338.0,
+                "a_max_ms2": getattr(attrs, "a_max_ms2", 14.1) or 14.1,
+            }
+
+        meta_speed_profiles = {
+            did: [
+                {
+                    "distance_m": s.distance_m,
+                    "speed_ms": s.speed_ms,
+                    "time_s": s.time_s,
+                }
+                for s in steady_lap(geometry, physics_by_id[did])
+            ]
+            for did in names
+        }
+        meta_speed_breakdown = {
+            "cars": {
+                did: {
+                    "v_max_kmh": round(physics_by_id[did].v_max_straight_kmh, 2),
+                    "a_max_ms2": round(physics_by_id[did].a_max_ms2, 2),
+                    "reference_lap_ms": round(ref_ms[did], 3),
+                    "attributes": _attrs_echo(did),
+                    "laps": {},
+                }
+                for did in names
+            }
+        }
+        on_meta(
+            {
+                "track_space_2d": track_space_2d,
+                "total_laps": total_laps,
+                "pit_lane_2d": pit_lane_2d,
+                "starting_grid": [
+                    {
+                        "position": grid_by_id[did],
+                        "driver_id": did,
+                        "name": names[did],
+                        "team_name": team_names[did],
+                        "compound": compounds_used[did][0],
+                        **(
+                            {"fuel_kg": round(start_fuel_kg_by_id[did], 3)}
+                            if fuel is not None and did in start_fuel_kg_by_id
+                            else {}
+                        ),
+                    }
+                    for did in sorted(names, key=lambda d: grid_by_id[d])
+                ],
+                "speed_profiles": meta_speed_profiles,
+                "speed_breakdown": meta_speed_breakdown,
+            }
+        )
+
     # Retrato do estado de pneu/combustivel/paradas ao fim de cada volta de cada
     # carro, para o history refletir a evolucao e nao apenas o estado final.
     lap_snapshots: dict[str, dict[int, dict]] = {did: {} for did in names}
@@ -629,9 +821,7 @@ def simulate_2d_race(
 
         if race_control is None:
             return GREEN
-        entry = next(
-            (row for row in control_by_lap if row["lap"] == lap_number), None
-        )
+        entry = next((row for row in control_by_lap if row["lap"] == lap_number), None)
         return entry["status"] if entry is not None else GREEN
 
     def _neutralized_lap(lap_number: int) -> bool:
@@ -721,9 +911,7 @@ def simulate_2d_race(
             return 0.0
         drawn = lap_noise_by_id[did]
         if lap_number not in drawn:
-            z = noise_streams[did].standard_normal(
-                f"lap-noise:{did}:lap:{lap_number}"
-            )
+            z = noise_streams[did].standard_normal(f"lap-noise:{did}:lap:{lap_number}")
             side = 1.0 + noise_skew if z > 0 else 1.0 - noise_skew
             drawn[lap_number] = noise_sigma_ms * consistency_by_id[did] * side * z
         return drawn[lap_number]
@@ -740,7 +928,7 @@ def simulate_2d_race(
         speed_scale: float,
         grip_factor: float = 1.0,
         tyre_temperature_ms: float = 0.0,
-    ) -> None:
+    ) -> dict:
         """Guarde a decomposicao da velocidade da volta, em ms e em fracao perdida.
 
         A perda de velocidade total e ``1 - speed_scale``. Cada fator recebe a
@@ -1133,7 +1321,9 @@ def simulate_2d_race(
             ),
             free_tyre_change=eff.free_tyre_change,
             fuel=(
-                FuelStatus(fuel, car.fuel_kg, fuel.burn_kg_per_lap, track_params.pit_loss_ms)
+                FuelStatus(
+                    fuel, car.fuel_kg, fuel.burn_kg_per_lap, track_params.pit_loss_ms
+                )
                 if refuel_mode
                 else None
             ),
@@ -1169,9 +1359,7 @@ def simulate_2d_race(
             execution = (
                 pit_execution_by_id.get(did, 1.0) if pit_execution_by_id else 1.0
             )
-            car.pit_request = PitStopRequest(
-                entry, _service_time_s(did, execution)
-            )
+            car.pit_request = PitStopRequest(entry, _service_time_s(did, execution))
 
     def _pit_event(car: CarSpaceState, kind: str, time_s: float) -> None:
         """Aplique a troca ao terminar o serviço, registrando instantes reais."""
@@ -1195,7 +1383,8 @@ def simulate_2d_race(
                 active=True, remaining_kg=amount, added_kg=0.0, before_kg=car.fuel_kg
             )
             duration = max(
-                car.pit_request.service_time_s, amount / fuel.parameters.refuel_rate_kg_per_s
+                car.pit_request.service_time_s,
+                amount / fuel.parameters.refuel_rate_kg_per_s,
             )
             car.pit_state = replace(car.pit_state, service_remaining_s=duration)
         if kind == "service_completed":
@@ -1269,8 +1458,12 @@ def simulate_2d_race(
                     Incident(lap, "mechanical", (did,))
                 )
                 return
-        # Acidente por chuva: o carro roda sozinho. So com live_track (clima
-        # por tick) e pista molhada.
+        # Acidente por chuva: o carro roda sozinho. A chance por volta cresce
+        # com a agua e dispara com o pneu errado (``crash_multiplier``); a
+        # compostura do piloto (habilidade na chuva) a atenua. So atua com pista
+        # molhada e so no 2D, como o abandono mecanico. Fluxo de rotulo proprio
+        # para nao deslocar os demais sorteios. Vira ``solo_crash`` -> o controle
+        # de prova pode acionar o safety car.
         if live_track is not None and lap < total_laps:
             water = _water(lap)
             if water > 0.0:
@@ -1331,6 +1524,50 @@ def simulate_2d_race(
         _request_pit(car, 1)
 
     contact_events: list[dict] = []
+    # Trajetoria comprimida, montada AO VIVO: ``integrate_field`` entrega cada
+    # retrato por ``on_sample`` assim que o calcula, e o streamer o consome na
+    # hora. Quando a borda pede streaming (``on_trajectory_chunk``), cada janela
+    # de ``trajectory_chunk_window_s`` de tempo SIMULADO fechada emite um chunk,
+    # ENQUANTO a corrida ainda e calculada (playback incremental). O resultado
+    # final reusa o mesmo ``series``: os retratos sao processados uma unica vez e
+    # os chunks concatenados reproduzem exatamente ``trajectories_2d``.
+    trajectory_streamer = _TrajectoryStreamer(list(names), total_laps * lap_length_m)
+    stream_live = on_trajectory_chunk is not None and trajectory_chunk_window_s > 0
+    window_state = {"end": trajectory_chunk_window_s, "weather_sent": 0}
+
+    def _on_sample(sample) -> None:
+        if stream_live and sample.time_s > window_state["end"]:
+            chunk = trajectory_streamer.take_new()
+            if any(chunk.values()):
+                # Paradas de box ja ocorridas acompanham o chunk sob uma chave
+                # reservada (nao colide com driver_id): o frontend as usa para
+                # o composto e as paradas corretos na classificacao ao vivo.
+                # Lista pequena (poucas paradas); enviar o acumulado e barato.
+                chunk["__pit_events__"] = list(pit_events)
+                # Estado da pista (agua, temperatura, borracha, umidade) novo
+                # desde o ultimo chunk, para o painel de clima variar ao vivo.
+                sent = window_state["weather_sent"]
+                if len(_live_track_series) > sent:
+                    chunk["__track_conditions__"] = [
+                        list(point) for point in _live_track_series[sent:]
+                    ]
+                    window_state["weather_sent"] = len(_live_track_series)
+                # Controle de prova acumulado (bandeiras por volta, eventos do
+                # feed e contatos), para os logs e a faixa de bandeira ja
+                # aparecerem ao vivo -- e nao "acenderem" so na troca. Listas
+                # pequenas; o acumulado a cada chunk e barato.
+                chunk["__race_control__"] = {
+                    "race_control_by_lap": list(control_by_lap),
+                    "race_control_events": list(control_events),
+                    "contact_events_2d": list(contact_events),
+                }
+                on_trajectory_chunk(chunk)
+            # Avanca a janela ate conter o instante atual (lacunas longas entre
+            # retratos nao geram janelas vazias nem chunks repetidos).
+            while sample.time_s > window_state["end"]:
+                window_state["end"] += trajectory_chunk_window_s
+        trajectory_streamer.feed(sample)
+
     samples = integrate_field(
         cars,
         track,
@@ -1346,6 +1583,7 @@ def simulate_2d_race(
         pit_parameters=pit_parameters,
         on_pit_event=_pit_event,
         on_motion=_on_motion,
+        on_sample=_on_sample,
         check_cancelled=check_cancelled,
         contact_events=contact_events,
         # Agua na pista: um impacto real tem mais chance de virar abandono
@@ -1356,6 +1594,12 @@ def simulate_2d_race(
             else None
         ),
     )
+
+    trajectory_streamer.finish()
+    if on_trajectory_chunk is not None:
+        chunk = trajectory_streamer.take_new()
+        if any(chunk.values()):
+            on_trajectory_chunk(chunk)
 
     per_car: dict[str, list[float]] = {}
     outcome: dict[str, tuple[bool, int | None, float | None]] = {}
@@ -1407,6 +1651,9 @@ def simulate_2d_race(
                 elif did in fuel_retired:
                     cause = FUEL
                 else:
+                    # Acidente por chuva e contato compartilham a causa CONTACT
+                    # (acidente em pista); o incidente ja os distingue para o
+                    # controle de prova (solo_crash vs contact).
                     cause = CONTACT
             snap = _snapshot_for(did, laps_done)
             if is_retired:
@@ -1464,17 +1711,11 @@ def simulate_2d_race(
         "contact_damage_by_driver": {c.driver_id: c.contact_damage for c in cars},
         # Trajetoria espacial para o frontend desenhar carros lado a lado com
         # hitbox. ``track_space_2d`` traz a largura e a escala para converter os
-        # metros laterais em unidades do desenho normalizado.
-        "trajectories_2d": _trajectories_2d(
-            samples, list(names), total_laps * lap_length_m
-        ),
-        "track_space_2d": {
-            "width_m": track.width_m,
-            "xy_per_metre": track.xy_per_metre,
-            "car_length_m": ASSUMED_CAR_LENGTH_M,
-            "car_width_m": ASSUMED_CAR_WIDTH_M,
-            "lap_length_m": lap_length_m,
-        },
+        # metros laterais em unidades do desenho normalizado. Reusa a serie ja
+        # montada pelo streamer acima (mesma logica de amostragem; chunks
+        # concatenados == esta serie), em vez de reprocessar os samples.
+        "trajectories_2d": trajectory_streamer.series,
+        "track_space_2d": track_space_2d,
         "assumptions": [
             {
                 "kind": "engine_2d",
@@ -1501,6 +1742,8 @@ def simulate_2d_race(
                     )
                 ),
                 "track_condition_active": live_track is not None or bool(track_states),
+                "race_control_active": race_control is not None,
+                "mechanical_hazard_per_lap": mechanical_hazard_per_lap,
                 "weather_crash": {
                     "origin": "assumed",
                     "parameter_version": WEATHER_CRASH_PARAMETER_VERSION,
@@ -1550,7 +1793,7 @@ def simulate_2d_race(
                     "parameter_version": PASS_OPPORTUNITY_VERSION,
                     "abort_gap_m": ASSUMED_PASS_ABORT_GAP_M,
                     "rationale": "Encerra ataques cujo alvo escapou ou cuja "
-                                 "vantagem de ritmo desapareceu antes de emparelhar.",
+                    "vantagem de ritmo desapareceu antes de emparelhar.",
                 },
             }
         ],
@@ -1564,6 +1807,7 @@ def simulate_2d_race(
     # humidity_pct]. Ausente sem live_track.
     if _live_track_series:
         result["track_conditions_live"] = list(_live_track_series)
+
     # Decomposicao da velocidade por carro: ritmo fisico de referencia, teto de
     # reta e, por volta, quanto pneu/combustivel/clima/controle tiram do ritmo.
     # A curva e lida ponto a ponto no frontend (teto do ponto vs v_max); aqui
@@ -1635,8 +1879,7 @@ def simulate_2d_race(
                 "reference_lap_ms": round(ref_ms[did], 3),
                 "attributes": _attributes_echo(did),
                 "laps": {
-                    str(lap): data
-                    for lap, data in sorted(speed_breakdown[did].items())
+                    str(lap): data for lap, data in sorted(speed_breakdown[did].items())
                 },
             }
             for did in names
@@ -1740,8 +1983,7 @@ def simulate_2d_race(
             "race_exceeds_fuel_range": total_laps > fuel.range_laps_at_max_fuel,
             "refuelling_allowed": fuel.parameters.refuelling_allowed,
             "start_fuel_kg": {
-                did: round(load, 3)
-                for did, load in sorted(start_fuel_kg_by_id.items())
+                did: round(load, 3) for did, load in sorted(start_fuel_kg_by_id.items())
             },
             "refuel_stops": refuel_events,
         }

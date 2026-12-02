@@ -43,7 +43,7 @@ Hipoteses da reprodução por volta, quando não há trajetória 2D:
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from math import floor
 
@@ -138,7 +138,9 @@ class CarTimeline:
 
         O quinto campo opcional é o progresso nos boxes. Transições entre
         caminhos são discretas; dentro de um caminho a interpolação é linear.
-        Os campos 6/7 trazem combustível e desgaste produzidos pelo motor.
+        Os campos 6/7 trazem combustível e desgaste produzidos pelo motor; os
+        campos 8/9 (opcionais) trazem a decomposicao da velocidade no instante
+        (``speed_scale`` interpolado, ``delta_shares`` do inicio do segmento).
         """
 
         series = self.trajectory
@@ -218,9 +220,18 @@ class CarTimeline:
     def finish_time_ms(self) -> float:
         """Instante em que o carro termina a corrida ou abandona."""
 
+        # Abandono: o fim e o instante real da parada, que a trajetoria registra
+        # no seu ultimo ponto (pode ser no meio de uma volta, depois do ultimo
+        # cruzamento). Tem prioridade sobre os tempos de volta.
         if self.retired and self.trajectory:
             return self.trajectory[-1][0]
-        return self.lap_end_times_ms[-1] if self.lap_end_times_ms else 0.0
+        if self.lap_end_times_ms:
+            return self.lap_end_times_ms[-1]
+        # Sem tempos de volta (modo ao vivo): o fim e o ultimo instante conhecido
+        # da trajetoria.
+        if self.trajectory:
+            return self.trajectory[-1][0]
+        return 0.0
 
     def laps_at(self, t_ms: float) -> float:
         """Progresso no instante; no 2D inclui a fração anterior ao abandono."""
@@ -237,13 +248,15 @@ class CarTimeline:
             return float(len(times))
         spatial = self.spatial_at(t_ms)
         if spatial is not None and self.lap_length_m:
-            return max(
-                0.0,
-                min(
-                    float(len(times) + int(self.retired)),
-                    spatial.distance_m / self.lap_length_m,
-                ),
-            )
+            progress = spatial.distance_m / self.lap_length_m
+            # Com tempos de volta (resultado completo), o progresso nao passa das
+            # voltas registradas (mais a fracao do abandono): evita extrapolar
+            # alem da chegada por arredondamento. No modo AO VIVO nao ha tempos
+            # de volta ainda, entao o teto seria zero e travaria a volta em 1;
+            # ali o progresso vem direto da distancia percorrida.
+            if times:
+                progress = min(float(len(times) + int(self.retired)), progress)
+            return max(0.0, progress)
         if not times or t_ms <= 0.0:
             return 0.0
         # bisect_right escolhe o ultimo de varios fins de volta iguais, o que
@@ -259,6 +272,20 @@ class CarTimeline:
         times = self.lap_end_times_ms
         if laps <= 0.0:
             return 0.0
+        # No modo AO VIVO nao ha tempos de volta: o instante de atingir ``laps``
+        # voltas e lido direto da trajetoria (distancia -> tempo). Isso precisa
+        # vir ANTES das guardas que dependem de ``times`` (sem elas, ``len==0``
+        # faria qualquer progresso virar ``None`` e zerar os intervalos).
+        if not times and self.trajectory and self.lap_length_m:
+            distance = laps * self.lap_length_m
+            index = bisect_left(self.trajectory, distance, key=lambda p: p[1])
+            if index == 0:
+                return self.trajectory[0][0]
+            if index == len(self.trajectory):
+                return None
+            a, b = self.trajectory[index - 1], self.trajectory[index]
+            f = (distance - a[1]) / (b[1] - a[1]) if b[1] > a[1] else 0.0
+            return a[0] + f * (b[0] - a[0])
         if laps > len(times):
             return None
         if laps == len(times):
@@ -402,32 +429,78 @@ class StandingRow:
 
 
 class RacePlayback:
-    """Linha do tempo de uma corrida construida a partir de ``history``."""
+    """Linha do tempo de uma corrida construida a partir de ``history``.
 
-    def __init__(self, race: Mapping[str, object]) -> None:
+    Tambem suporta um modo AO VIVO (playback incremental, Opcao A): construido
+    sem ``history`` (``live=True``) a partir so da trajetoria ja calculada, ele
+    toca o que chegou; ``extend_live`` anexa novas fatias conforme o backend as
+    produz e ``live_edge_ms`` marca a borda do que foi calculado (a view para o
+    relogio ali). Quando a corrida termina, ``fill_history`` substitui os dados
+    parciais pelo resultado completo NO MESMO objeto, para a view (que guarda a
+    referencia) ganhar classificacao, pneu e combustivel sem ser recriada.
+    """
+
+    def __init__(self, race: Mapping[str, object], *, live: bool = False) -> None:
         total_laps = race.get("total_laps")
         if isinstance(total_laps, bool) or not isinstance(total_laps, int):
             raise ValueError("corrida sem total_laps inteiro")
         if total_laps < 1:
             raise ValueError("total_laps deve ser positivo")
-        history = race.get("history")
-        if not isinstance(history, Sequence) or not history:
-            raise ValueError(
-                "corrida sem history volta a volta; rode-a de novo no motor atual"
-            )
         self.total_laps = total_laps
-        self._cars = _build_timelines(
-            history,
-            total_laps,
-            _starting_grid(race.get("starting_grid")),
-            _refuel_levels(race.get("fuel")),
-            zero_lap_retirement_ids=frozenset(
-                (race.get("trajectories_2d") or {}).keys()
-            ),
-        )
+        self._live = live
+        self._load(race, live=live)
+
+    def _load(self, race: Mapping[str, object], *, live: bool) -> None:
+        """Monte (ou remonte) as linhas do tempo a partir do dict ``race``.
+
+        Com ``live``, nao exige ``history``: cada carro nasce so com a
+        trajetoria ja calculada (sem tempos de volta, pneu ou combustivel por
+        volta), e os paineis que dependem do ``history`` ficam vazios ate o
+        resultado completo chegar por ``fill_history``.
+        """
+
         trajectories = race.get("trajectories_2d") or {}
         space = race.get("track_space_2d") or {}
         pit_events = race.get("pit_stop_events") or []
+        history = race.get("history")
+        if live and (not isinstance(history, Sequence) or not history):
+            # Sem history: um CarTimeline por carro presente na trajetoria. Os
+            # tempos de volta (gap) e a evolucao do pneu vem vazios, mas o grid
+            # de largada (``starting_grid`` no meta) da piloto, equipe, posicao,
+            # composto e combustivel iniciais -- o bastante para a classificacao
+            # ao vivo mostrar nome, posicao ganha/perdida, pneu e combustivel.
+            # Progresso e velocidade vem da trajetoria (``laps_at``/``spatial_at``).
+            grid = _starting_grid(race.get("starting_grid"))
+            info = _live_driver_info(race.get("starting_grid"))
+            base = tuple(
+                CarTimeline(
+                    driver_id,
+                    info.get(driver_id, (driver_id, ""))[0],
+                    (),
+                    False,
+                    team_name=info.get(driver_id, (driver_id, ""))[1],
+                    tyre_states=(
+                        (TyreState(grid[driver_id][1], 0, 0),)
+                        if driver_id in grid
+                        else ()
+                    ),
+                    grid_position=grid[driver_id][0] if driver_id in grid else None,
+                )
+                for driver_id in trajectories
+                if driver_id not in self._RESERVED_KEYS
+            )
+        else:
+            if not isinstance(history, Sequence) or not history:
+                raise ValueError(
+                    "corrida sem history volta a volta; rode-a de novo no motor atual"
+                )
+            base = _build_timelines(
+                history,
+                self.total_laps,
+                _starting_grid(race.get("starting_grid")),
+                _refuel_levels(race.get("fuel")),
+                zero_lap_retirement_ids=frozenset(trajectories.keys()),
+            )
         self._cars = tuple(
             replace(
                 car,
@@ -437,14 +510,167 @@ class RacePlayback:
                     e for e in pit_events if e["driver_id"] == car.driver_id
                 ),
             )
-            for car in self._cars
+            for car in base
         )
         self._by_id = {car.driver_id: car for car in self._cars}
-        self.duration_ms = max(car.finish_time_ms for car in self._cars)
+        self.duration_ms = max(
+            (car.finish_time_ms for car in self._cars), default=0.0
+        )
         # Teto regulamentar do bloco ``fuel`` (kg), escala natural do medidor.
         self.max_fuel_kg = _max_fuel_kg(race.get("fuel"))
         # Decomposicao da velocidade (pneu/combustivel/clima/curva) por carro.
         self._speed_breakdown = SpeedBreakdownReader(race)
+
+    @property
+    def is_live(self) -> bool:
+        """Se ainda esta no modo ao vivo (sem o resultado completo)."""
+
+        return self._live
+
+    @property
+    def live_edge_ms(self) -> float:
+        """Instante ate onde a trajetoria ja foi calculada (borda do playback).
+
+        E o MAIOR ultimo-instante entre os carros: todos recebem pontos na mesma
+        janela de tempo do backend, entao a borda do calculo e o instante mais
+        avancado conhecido. Um carro que abandonou ou terminou cedo fica com o
+        ultimo-t menor e nao deve travar a borda (``spatial_at`` ja o congela no
+        seu ultimo ponto); por isso ``max``, nao ``min``. Sem trajetoria, 0.
+        """
+
+        last_points = [car.trajectory[-1][0] for car in self._cars if car.trajectory]
+        return max(last_points) if last_points else 0.0
+
+    #: Chaves reservadas do chunk ao vivo (nao sao ``driver_id``): paradas de
+    #: box acumuladas e estado da pista por tick, enviados junto da trajetoria
+    #: para a classificacao e o painel de clima ao vivo. ``extend_live`` usa a de
+    #: paradas e ignora a de clima (tratada pela view, dona do dict ``race``).
+    _PIT_EVENTS_KEY = "__pit_events__"
+    _TRACK_CONDITIONS_KEY = "__track_conditions__"
+    _RACE_CONTROL_KEY = "__race_control__"
+    _RESERVED_KEYS = frozenset(
+        {_PIT_EVENTS_KEY, _TRACK_CONDITIONS_KEY, _RACE_CONTROL_KEY}
+    )
+
+    def extend_live(self, chunk: Mapping[str, Sequence]) -> None:
+        """Anexe uma fatia de trajetoria (``{driver_id: [pontos]}``) ao vivo.
+
+        Reconstroi os ``CarTimeline`` afetados (a trajetoria e uma tupla imutavel
+        num dataclass congelado) e recalcula a borda. Carros novos no chunk, que
+        ainda nao existiam, sao criados; isso mantem o modo ao vivo tolerante a
+        um primeiro chunk que nao traga todos os pilotos. A chave reservada
+        ``__pit_events__`` traz as paradas acumuladas, aplicadas a cada carro
+        para o composto e as paradas aparecerem na classificacao ao vivo.
+        """
+
+        if not chunk:
+            return
+        pit_events = chunk.get(self._PIT_EVENTS_KEY) or []
+        pit_by_driver: dict[str, tuple] = {}
+        for event in pit_events:
+            did = event.get("driver_id")
+            if did is not None:
+                pit_by_driver.setdefault(str(did), ())
+                pit_by_driver[str(did)] = (*pit_by_driver[str(did)], event)
+        by_id = dict(self._by_id)
+        for driver_id, points in chunk.items():
+            if driver_id in self._RESERVED_KEYS or not points:
+                continue
+            car = by_id.get(driver_id)
+            if car is None:
+                car = CarTimeline(driver_id, driver_id, (), False)
+            by_id[driver_id] = replace(car, trajectory=car.trajectory + tuple(points))
+        # Paradas acumuladas (lista completa a cada chunk): substitui a de cada
+        # carro afetado, sem depender de ter chegado ponto de trajetoria dele.
+        for driver_id, events in pit_by_driver.items():
+            car = by_id.get(driver_id)
+            if car is not None:
+                by_id[driver_id] = replace(car, pit_events=events)
+        self._cars = tuple(by_id.values())
+        self._by_id = by_id
+        self.duration_ms = max(
+            (car.finish_time_ms for car in self._cars), default=0.0
+        )
+
+    def fill_history(self, race: Mapping[str, object]) -> None:
+        """Troque os dados parciais pelo resultado completo, no mesmo objeto.
+
+        Chamado quando a corrida termina: remonta as linhas do tempo com o
+        ``history`` (classificacao, pneu, combustivel) e a trajetoria completa,
+        encerrando o modo ao vivo. A view que guarda este ``RacePlayback`` passa
+        a ver a corrida fechada sem ser recriada.
+        """
+
+        self._load(race, live=False)
+        self._live = False
+
+    def build_full_cars(
+        self,
+        race: Mapping[str, object],
+        on_snapshot: "Callable[[], None] | None" = None,
+    ) -> tuple[CarTimeline, ...]:
+        """Monte as linhas do tempo COMPLETAS (history) reusando a trajetoria viva.
+
+        Pensado para rodar numa thread na transicao ao vivo -> completo: o custo
+        esta no ``_build_timelines`` do ``history``, nao em reprocessar a
+        trajetoria -- esta ja foi acumulada ao vivo em ``self._by_id`` e e
+        reaproveitada por ``driver_id``, evitando reler o ``trajectories_2d``
+        inteiro. ``on_snapshot`` e chamado por volta do history; a thread o usa
+        para ceder o GIL (``time.sleep(0)``) e nao congelar o laco do Arcade.
+        Nao muta o playback; devolve a tupla pronta para ``apply_full_cars``.
+        """
+
+        space = race.get("track_space_2d") or {}
+        pit_events = race.get("pit_stop_events") or []
+        base = _build_timelines(
+            race.get("history") or (),
+            self.total_laps,
+            _starting_grid(race.get("starting_grid")),
+            _refuel_levels(race.get("fuel")),
+            zero_lap_retirement_ids=frozenset(
+                car.driver_id for car in self._cars if car.trajectory
+            ),
+            on_snapshot=on_snapshot,
+        )
+        lap_length_m = space.get("lap_length_m")
+        return tuple(
+            replace(
+                car,
+                trajectory=self._by_id[car.driver_id].trajectory
+                if car.driver_id in self._by_id
+                else (),
+                lap_length_m=lap_length_m,
+                pit_events=tuple(
+                    e for e in pit_events if e["driver_id"] == car.driver_id
+                ),
+            )
+            for car in base
+        )
+
+    def apply_full_cars(
+        self, cars: tuple[CarTimeline, ...], race: Mapping[str, object]
+    ) -> None:
+        """Troque os CarTimelines ao vivo pelos completos; encerra o modo ao vivo.
+
+        Passo leve (so troca referencias e recalcula invariantes baratos), para
+        a thread do Arcade nao travar na transicao. ``cars`` vem de
+        ``build_full_cars`` (rodado antes, possivelmente em outra thread).
+        """
+
+        previous_duration = self.duration_ms
+        self._cars = cars
+        self._by_id = {car.driver_id: car for car in cars}
+        # A duracao nao pode RECUAR na troca (senao o relogio, limitado por ela,
+        # daria um salto para tras): mantem o maior entre a duracao ao vivo e a
+        # do resultado completo. Com a mesma trajetoria, elas coincidem; o
+        # ``max`` so protege contra diferenca de arredondamento.
+        self.duration_ms = max(
+            previous_duration,
+            max((car.finish_time_ms for car in self._cars), default=0.0),
+        )
+        self.max_fuel_kg = _max_fuel_kg(race.get("fuel"))
+        self._speed_breakdown = SpeedBreakdownReader(race)
+        self._live = False
 
     @property
     def cars(self) -> tuple[CarTimeline, ...]:
@@ -659,6 +885,28 @@ def _starting_grid(value: object) -> dict[str, tuple[int, str, float | None]]:
     return grid
 
 
+def _live_driver_info(value: object) -> dict[str, tuple[str, str]]:
+    """``driver_id -> (nome, equipe)`` do ``starting_grid`` do meta ao vivo.
+
+    O resultado final traz nome/equipe no ``history``; no modo ao vivo eles vem
+    do ``starting_grid`` enriquecido que a borda emite no ``meta``. Ausentes,
+    cada carro cai no proprio ``driver_id`` (sem quebrar).
+    """
+
+    if not isinstance(value, Sequence):
+        return {}
+    info: dict[str, tuple[str, str]] = {}
+    for entry in value:
+        if not isinstance(entry, Mapping) or "driver_id" not in entry:
+            continue
+        did = str(entry["driver_id"])
+        info[did] = (
+            str(entry.get("name", did)),
+            str(entry.get("team_name", "")),
+        )
+    return info
+
+
 def _refuel_levels(value: object) -> dict[tuple[str, int], float]:
     """``(driver_id, volta) -> massa antes de reabastecer`` do bloco ``fuel``.
 
@@ -734,6 +982,7 @@ def _build_timelines(
     refuel_levels: Mapping[tuple[str, int], float] | None = None,
     *,
     zero_lap_retirement_ids: frozenset[str] = frozenset(),
+    on_snapshot: "Callable[[], None] | None" = None,
 ) -> tuple[CarTimeline, ...]:
     """Monte as linhas do tempo validando o contrato do ``history``.
 
@@ -812,6 +1061,12 @@ def _build_timelines(
             statuses[driver_id] = str(car.get("status", ""))
             cause = car.get("retirement_cause")
             causes[driver_id] = str(cause) if cause is not None else None
+        # Gancho por volta do history: a montagem na transicao ao vivo -> completo
+        # usa isso para CEDER o GIL periodicamente (``time.sleep(0)``), deixando
+        # o laco do Arcade desenhar um frame entre os blocos. Sem ele, a montagem
+        # (CPU pura) segura o GIL e congela a tela por um instante.
+        if on_snapshot is not None:
+            on_snapshot()
 
     timelines = []
     for driver_id in order:

@@ -53,6 +53,8 @@ class RaceClient(Protocol):
     def run_grid(
         self, setup: dict, on_lap: Callable[[int, int], None] = lambda lap, total: None,
         cancelled: Callable[[], bool] = lambda: False,
+        on_trajectory: Callable[[dict], None] = lambda series: None,
+        on_meta: Callable[[dict], None] = lambda meta: None,
     ) -> dict: ...
 
     def fetch_track(self, circuit_id: str) -> dict: ...
@@ -153,12 +155,20 @@ def launch_plan(
     client: RaceClient,
     progress: Callable[[LaunchProgress], None] = lambda item: None,
     cancelled: Callable[[], bool] = lambda: False,
+    on_trajectory: Callable[[dict], None] = lambda series: None,
+    on_meta: Callable[[dict], None] = lambda meta: None,
 ) -> LaunchOutcome:
     """Garanta um grid e rode as etapas na ordem do plano.
 
     Erros do backend propagam para quem chamou, com a mensagem original; as
     etapas ja rodadas continuam salvas no backend. O cancelamento interrompe
     cooperativamente a etapa em curso e impede o inicio das seguintes.
+
+    ``on_meta(meta)`` e ``on_trajectory(chunk)`` alimentam o playback incremental
+    (Opcao A) da PRIMEIRA etapa enquanto ela e calculada: o primeiro traz os
+    metadados da pista uma vez, o segundo traz as fatias de trajetoria. Apenas a
+    primeira etapa transmite; as demais rodam normalmente e so aparecem quando o
+    torneio avanca.
     """
 
     progress(LaunchProgress("Conferindo o grid no backend…"))
@@ -199,6 +209,11 @@ def launch_plan(
                 )
             )
 
+        # Só a primeira etapa transmite ao vivo; nas demais os callbacks são
+        # inertes (o playback incremental vale para a corrida aberta). Vão como
+        # keyword para clientes que não suportam streaming ignorarem sem quebrar.
+        stage_trajectory = on_trajectory if stage_index == 0 else (lambda series: None)
+        stage_meta = on_meta if stage_index == 0 else (lambda meta: None)
         race = client.run_grid(
             run_setup(
                 planned,
@@ -208,6 +223,8 @@ def launch_plan(
             ),
             on_lap,
             cancelled,
+            on_trajectory=stage_trajectory,
+            on_meta=stage_meta,
         )
         track = client.fetch_track(planned.circuit_id)
         launched.append(LaunchedRace(planned, race, track))
@@ -254,10 +271,16 @@ class HttpRaceClient:
     def run_grid(
         self, setup: dict, on_lap: Callable[[int, int], None] = lambda lap, total: None,
         cancelled: Callable[[], bool] = lambda: False,
+        on_trajectory: Callable[[dict], None] = lambda series: None,
+        on_meta: Callable[[dict], None] = lambda meta: None,
     ) -> dict:
         try:
             return track_client.run_grid_stream(
-                setup, on_progress=on_lap, cancelled=cancelled
+                setup,
+                on_progress=on_lap,
+                cancelled=cancelled,
+                on_trajectory=on_trajectory,
+                on_meta=on_meta,
             )
         except track_client.SimulationCancelled as error:
             raise LaunchCancelled() from error

@@ -14,7 +14,7 @@ qualquer teste de area.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
 from typing import Any
@@ -102,9 +102,22 @@ class SimulationLoadingView(arcade.View):
         on_done: Callable[[LaunchOutcome], None],
         grid_loader: Callable[[], Any] = track_client.fetch_current_grid,
         track_loader: Callable[[str], dict] = track_client.fetch_track,
+        on_live_start: Callable[
+            [Mapping[str, Any], Mapping[str, Any], dict, Callable[[], None]], Any
+        ]
+        | None = None,
     ) -> None:
         """``return_view`` precisa aceitar ``show_message(texto, cor)``; e a
-        tela da configuracao, para onde o botao de abortar volta."""
+        tela da configuracao, para onde o botao de abortar volta.
+
+        ``on_live_start(meta, first_chunk, track_payload)`` (Opcao A), quando
+        dado, e chamado na thread do Arcade assim que a PRIMEIRA fatia de
+        trajetoria da primeira etapa chega (e os metadados e a geometria ja
+        estao disponiveis); deve montar e exibir a visualizacao ao vivo e
+        devolve-la (um objeto com ``apply_live_chunk`` e ``finish_live``). As
+        fatias seguintes vao para ``apply_live_chunk`` e o resultado completo
+        para ``finish_live``. Sem ele, a tela espera o ``done`` e abre normal.
+        """
 
         super().__init__()
         self._plan = plan
@@ -113,6 +126,18 @@ class SimulationLoadingView(arcade.View):
         self._on_done = on_done
         self._grid_loader = grid_loader
         self._track_loader = track_loader
+        self._on_live_start = on_live_start
+        # Visualizacao ao vivo: NAO abre sozinha; so quando o usuario clica
+        # "Assistir ao vivo". Ate la, os chunks de trajetoria sao acumulados em
+        # ``_live_chunks`` para serem reproduzidos de uma vez ao abrir.
+        self._live_view: Any = None
+        # Fatias de trajetoria recebidas antes de a view abrir (a trajetoria do
+        # backend e cumulativa por deltas; guardar tudo permite abrir ja no
+        # instante atual do calculo, sem perder nada).
+        self._live_chunks: list[dict] = []
+        # Metadados da pista (``track_space_2d``/``total_laps``) do evento
+        # ``meta``, guardados ate o primeiro chunk para abrir a view em 2D.
+        self._live_meta: dict | None = None
         # Geometria bruta por circuito (buscada uma vez) e prévias ajustadas
         # a area do canvas de design. A area nunca muda com a janela, entao a
         # previa so e refeita quando o circuito ou a area mudam.
@@ -160,8 +185,20 @@ class SimulationLoadingView(arcade.View):
                     item = LaunchProgress(str(item))
                 self._results.put(("progress", item))
 
+            def trajectory(chunk: dict) -> None:
+                # So faz sentido com a visualizacao ao vivo habilitada; a fila
+                # garante que a view seja tocada na thread do Arcade.
+                if self._on_live_start is not None:
+                    self._results.put(("trajectory", chunk))
+
+            def meta(payload: dict) -> None:
+                if self._on_live_start is not None:
+                    self._results.put(("meta", payload))
+
             try:
-                outcome = self._runner(self._plan, progress, self._cancel.is_set)
+                outcome = self._runner(
+                    self._plan, progress, self._cancel.is_set, trajectory, meta
+                )
             except LaunchCancelled:
                 self._results.put(("cancelled", None))
                 return
@@ -186,6 +223,17 @@ class SimulationLoadingView(arcade.View):
 
     def on_update(self, delta_time: float) -> None:
         del delta_time
+        self._pump()
+
+    def _pump(self) -> None:
+        """Drene a fila de eventos do backend e despache cada um.
+
+        Chamado pelo ``on_update`` desta tela e, depois que a visualizacao ao
+        vivo assume a janela, pelo ``on_update`` dela (via ``live_poll``): a
+        tela de carregamento deixa de receber ``on_update``, mas os workers
+        continuam enfileirando chunks/``done`` aqui.
+        """
+
         while True:
             try:
                 kind, payload = self._results.get_nowait()
@@ -203,6 +251,14 @@ class SimulationLoadingView(arcade.View):
                     self._track_errors[circuit_id] = str(value)
             elif kind == "progress":
                 self._progress = payload  # type: ignore[assignment]
+                # Ao vivo: alimenta o contador de voltas calculadas na TrackView.
+                if self._live_view is not None and isinstance(payload, LaunchProgress):
+                    if payload.lap and payload.laps:
+                        self._live_view.set_live_progress(payload.lap, payload.laps)
+            elif kind == "meta":
+                self._live_meta = payload  # type: ignore[assignment]
+            elif kind == "trajectory":
+                self._handle_trajectory(payload)  # type: ignore[arg-type]
             elif kind == "error":
                 self._error = str(payload)
                 self._progress = LaunchProgress(
@@ -212,8 +268,64 @@ class SimulationLoadingView(arcade.View):
                 self._return_to_form("Simulação cancelada.", SECONDARY_TEXT_COLOR)
                 return
             elif kind == "done":
-                self._on_done(payload)  # type: ignore[arg-type]
+                # Com a visualizacao ao vivo ja aberta, preenche-a com o
+                # resultado completo (classificacao, pneu, combustivel) no lugar,
+                # sem recriar a tela; senao, abre normalmente.
+                if self._live_view is not None:
+                    outcome: LaunchOutcome = payload  # type: ignore[assignment]
+                    self._live_view.finish_live(outcome.races[0].race)
+                else:
+                    self._on_done(payload)  # type: ignore[arg-type]
                 return
+
+    def _handle_trajectory(self, chunk: Mapping[str, Any]) -> None:
+        """Abra a visualizacao ao vivo no primeiro chunk; estenda nos seguintes.
+
+        ``on_live_start`` recebe os metadados da pista (``meta``, emitido antes
+        do primeiro chunk) e a primeira fatia, e devolve a view ao vivo. Se, por
+        ordem inesperada, o chunk chegar antes do ``meta``, ele e descartado:
+        o proximo chunk abrira a view (a trajetoria e cumulativa no backend, mas
+        o streaming so perde a animacao dos primeiros 30s, nao o resultado).
+        """
+
+        if self._on_live_start is None or not chunk:
+            return
+        if self._live_view is not None:
+            # Ja assistindo: aplica direto.
+            self._live_view.apply_live_chunk(chunk)
+        else:
+            # Ainda na tela de loading: acumula para reproduzir ao abrir.
+            self._live_chunks.append(chunk)
+
+    def _can_watch(self) -> bool:
+        """Se da para abrir a visualizacao ao vivo (ha chunk, meta e geometria)."""
+
+        if self._on_live_start is None or self._live_view is not None:
+            return False
+        if self._live_meta is None or not self._live_chunks:
+            return False
+        first_circuit = self._plan.races[0].circuit_id
+        return self._track_payloads.get(first_circuit) is not None
+
+    def _open_live_view(self) -> None:
+        """Abra a visualizacao ao vivo com os chunks acumulados ate agora.
+
+        So quando o usuario clica "Assistir ao vivo". Abre com a primeira fatia
+        e reproduz as demais de uma vez, para chegar ao instante atual do
+        calculo. A partir dai, novos chunks vao direto para a view.
+        """
+
+        if not self._can_watch():
+            return
+        first_circuit = self._plan.races[0].circuit_id
+        track_payload = self._track_payloads[first_circuit]
+        first, rest = self._live_chunks[0], self._live_chunks[1:]
+        self._live_view = self._on_live_start(
+            self._live_meta, first, track_payload, self._pump
+        )
+        for chunk in rest:
+            self._live_view.apply_live_chunk(chunk)
+        self._live_chunks = []
 
     # -- acoes -------------------------------------------------------------------
 
@@ -266,6 +378,8 @@ class SimulationLoadingView(arcade.View):
             "prev": (right_x + right_w - 120, top - 44, 34, 30),
             "next": (right_x + right_w - 70, top - 44, 34, 30),
             "abort": (width - 260, 40, 220, 42),
+            # Botao "Assistir ao vivo", a esquerda do abortar.
+            "watch": (width - 500, 40, 220, 42),
         }
 
     def _visible_rows(self) -> int:
@@ -322,7 +436,7 @@ class SimulationLoadingView(arcade.View):
     def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> None:
         x, y = self._logical_pointer(x, y)
         self._hover = next(
-            (key for key in ("abort", "prev", "next")
+            (key for key in ("watch", "abort", "prev", "next")
              if _inside(x, y, self._rects()[key])),
             None,
         )
@@ -343,6 +457,9 @@ class SimulationLoadingView(arcade.View):
         if self._start_grid_drag(x, y):
             return
         rects = self._rects()
+        if self._can_watch() and _inside(x, y, rects["watch"]):
+            self._open_live_view()
+            return
         if _inside(x, y, rects["abort"]):
             self.abort()
             return
@@ -748,6 +865,42 @@ class SimulationLoadingView(arcade.View):
             left + w / 2,
             bottom + h / 2,
             PRIMARY_TEXT_COLOR,
+            13,
+            bold=True,
+            anchor_x="center",
+            anchor_y="center",
+        )
+        self._draw_watch_button(rects)
+
+    def _draw_watch_button(self, rects) -> None:
+        """Botao "Assistir ao vivo": leva a visualizacao de fundo sob demanda.
+
+        So aparece com o playback incremental ligado (``_on_live_start``) e sem
+        erro. Fica habilitado quando ja ha trajetoria, metadados e geometria
+        (``_can_watch``); antes disso, aparece apagado (aguardando as primeiras
+        voltas serem calculadas).
+        """
+
+        if self._on_live_start is None or self._error is not None:
+            return
+        left, bottom, w, h = rects["watch"]
+        ready = self._can_watch()
+        hover = self._hover == "watch" and ready
+        if not ready:
+            background = _BUTTON_BG
+            text_color = SECONDARY_TEXT_COLOR
+            label = "Preparando visualização…"
+        else:
+            background = _BUTTON_HOVER if hover else _BUTTON_BG
+            text_color = PRIMARY_TEXT_COLOR
+            label = "Assistir ao vivo"
+        _rounded(left, bottom, w, h, background, radius=6)
+        self._draw_text(
+            "watch-label",
+            label,
+            left + w / 2,
+            bottom + h / 2,
+            text_color,
             13,
             bold=True,
             anchor_x="center",
