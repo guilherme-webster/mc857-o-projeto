@@ -64,9 +64,26 @@ class TrackStatusTest(unittest.TestCase):
         self.feed = RaceControlFeed(RACE, NAMES)
 
     def test_status_is_the_one_applied_during_the_lap(self) -> None:
-        self.assertEqual(self.feed.status_on_lap(3).label, "BANDEIRA VERDE")
+        # A faixa verde nao aparece em voltas verdes comuns (a pista ja estava
+        # verde na volta anterior), senao ficaria fixa a corrida inteira.
+        self.assertIsNone(self.feed.status_on_lap(3))
         self.assertEqual(self.feed.status_on_lap(4).label, "SAFETY CAR")
         self.assertEqual(self.feed.status_on_lap(6).label, "RELARGADA")
+
+    def test_green_band_shows_when_track_goes_back_to_green(self) -> None:
+        # Verde logo depois de uma neutralizacao (sem ser relargada marcada):
+        # a faixa aparece uma vez, para sinalizar que a pista reabriu.
+        race = {
+            "race_control_by_lap": [
+                {"lap": 1, "status": "SC", "restart_lap": False},
+                {"lap": 2, "status": "GREEN", "restart_lap": False},
+                {"lap": 3, "status": "GREEN", "restart_lap": False},
+            ]
+        }
+        feed = RaceControlFeed(race, NAMES)
+        self.assertEqual(feed.status_on_lap(1).label, "SAFETY CAR")
+        self.assertEqual(feed.status_on_lap(2).label, "BANDEIRA VERDE")
+        self.assertIsNone(feed.status_on_lap(3))
 
     def test_unknown_lap_has_no_status(self) -> None:
         self.assertIsNone(self.feed.status_on_lap(99))

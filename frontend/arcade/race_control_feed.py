@@ -120,7 +120,21 @@ class RaceControlFeed:
         self._entries.sort(key=lambda e: (e.lap, e.time_ms if e.time_ms is not None else float("inf")))
 
     def status_on_lap(self, lap: int) -> TrackStatus | None:
-        return self._by_lap.get(lap)
+        """Estado a destacar na faixa da volta, ou ``None`` em pista normal.
+
+        O motor registra o status de TODAS as voltas, inclusive as verdes. A
+        faixa verde so aparece quando sinaliza algo: relargada ou a volta em
+        que a pista volta ao verde depois de uma neutralizacao. Nas demais
+        voltas verdes nao ha faixa (senao ela ficaria fixa a corrida toda).
+        """
+
+        status = self._by_lap.get(lap)
+        if status is None or status.status != "GREEN" or status.restart:
+            return status
+        previous = self._by_lap.get(lap - 1)
+        if previous is not None and previous.status != "GREEN":
+            return status
+        return None
 
     def entries_through(self, laps_completed: float, t_ms: float | None = None) -> list[FeedEntry]:
         """Mensagens das voltas ja completadas, em ordem cronologica."""
