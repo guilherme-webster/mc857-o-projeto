@@ -740,7 +740,8 @@ class ParametersView(UIView):
         )
 
     def _open_live_race(
-        self, meta: dict, first_chunk: dict, track_payload: dict, live_poll
+        self, meta: dict, first_chunk: dict, track_payload: dict, live_poll,
+        on_abort_live=None,
     ):
         """Abra a visualizacao ao vivo da 1a etapa com a trajetoria ja calculada.
 
@@ -801,7 +802,12 @@ class ParametersView(UIView):
         if speed_breakdown:
             partial_race["speed_breakdown"] = speed_breakdown
         view = TrackView(
-            track_payload, partial_race, notices=(), live=True, live_poll=live_poll
+            track_payload,
+            partial_race,
+            notices=(),
+            live=True,
+            live_poll=live_poll,
+            on_abort_live=on_abort_live,
         )
         self.window.show_view(view)
         return view

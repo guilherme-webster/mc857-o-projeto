@@ -45,6 +45,38 @@ CAR_RADIUS = 7
 # E so apresentacao: a largura fisica real vem de ``track_space_2d.width_m``.
 _TRACK_LANE_MIN_PX = 14.0
 _TRACK_LANE_MAX_PX = 34.0
+# --- Pit lane (apresentacao; parametros assumidos, nao calibrados) -------------
+# A pit lane e desenhada parametricamente no MESMO espaco da pista e dos carros:
+# (distance_m ao longo da centerline, lateral_m a partir do centro) convertidos
+# por ``_space_pos_at``. Nao usa a telemetria crua da fixture para o traçado
+# (irregular e parte dentro do asfalto); a fixture so decide de que LADO a faixa
+# fica. Isto mantem a faixa fora do asfalto, com rampas diagonais suaves e sem
+# teletransporte do carro, em qualquer pista e qualquer zoom.
+#
+# Folga visual (px) entre a borda EXTERNA do asfalto desenhado e o corpo da pit
+# lane. Em px porque o asfalto tem um piso de legibilidade em px (ver
+# ``_track_half_px``); casar a folga com esse piso garante separacao visivel
+# mesmo em pistas longas, onde poucos metros viram poucos pixels.
+_PIT_LANE_CLEARANCE_PX = 10.0
+# Comprimento longitudinal (m) de cada rampa de entrada/saida. A rampa AVANCA ao
+# longo da pista enquanto se afasta lateralmente, produzindo a diagonal suave
+# (sem "L" de 90 graus). Fica dentro do avanco que o motor ja reserva (ramp
+# offset de 60 m por ponta em circuitos longos).
+# Rampa longa: a faixa se separa da pista devagar, sem "comecar do nada".
+_PIT_LANE_RAMP_M = 80.0
+# Espessura (px) da linha de borda do asfalto, em ``_ensure_lane_geometry``.
+_TRACK_EDGE_LINE_PX = 1.5
+
+
+def _pit_lane_stroke_px(lane_px: float) -> float:
+    """Espessura total (px) do traço da pit lane (contorno amarelo).
+
+    Fonte única para o desenho e para a folga que mantém a faixa fora da pista.
+    """
+
+    return max(5.0, 4.0 * lane_px)
+
+
 # Balao de velocidade sobre o carro de um painel aberto.
 # Zoom da pista: faixa de 1x a 8x; cada giro da roda multiplica por _ZOOM_WHEEL,
 # cada tecla + ou - por _ZOOM_STEP.
@@ -299,6 +331,18 @@ def _normalize(points):
     )
 
 
+def _smoothstep(u: float) -> float:
+    """Interpolacao suave em ``[0, 1]`` com derivada nula nas pontas (3u^2-2u^3).
+
+    Usada nas rampas da pit lane: faz o deslocamento lateral comecar e terminar
+    tangente, de modo que a conexao com a borda da pista e com o corpo fique sem
+    quina ("L" de 90 graus).
+    """
+
+    u = max(0.0, min(1.0, u))
+    return u * u * (3.0 - 2.0 * u)
+
+
 def _smooth_closed(unit):
     """Media movel leve da centerline fechada, para a reta nao serrilhar.
 
@@ -344,6 +388,92 @@ def _smooth_open(unit: list[tuple[float, float]], passes: int = 3) -> list[tuple
         smoothed.append(pts[-1])
         pts = smoothed
     return pts
+
+
+def _segment_hit(a, b, c, d):
+    """Ponto de cruzamento dos segmentos ``ab`` e ``cd`` (interiores), ou None."""
+
+    rx, ry = b[0] - a[0], b[1] - a[1]
+    sx, sy = d[0] - c[0], d[1] - c[1]
+    den = rx * sy - ry * sx
+    if abs(den) < 1e-12:
+        return None
+    qx, qy = c[0] - a[0], c[1] - a[1]
+    t = (qx * sy - qy * sx) / den
+    u = (qx * ry - qy * rx) / den
+    if 0.0 < t < 1.0 and 0.0 < u < 1.0:
+        return (a[0] + t * rx, a[1] + t * ry)
+    return None
+
+
+def _remove_loops(samples):
+    """Corte os lacos de uma curva paralela aberta.
+
+    ``samples`` sao pares ``(ponto, distancia)``. Por dentro de uma curva com
+    raio menor que o deslocamento, a paralela se cruza e forma um laco ("rabo
+    de andorinha"). O trecho entre os dois segmentos que se cruzam e removido e
+    trocado pelo ponto de cruzamento, que herda a distancia do primeiro ponto
+    descartado. Quadratico no numero de pontos; roda so quando o layout muda.
+    """
+
+    pts = list(samples)
+    i = 0
+    while i < len(pts) - 3:
+        cut = None
+        for j in range(len(pts) - 2, i + 1, -1):
+            hit = _segment_hit(pts[i][0], pts[i + 1][0], pts[j][0], pts[j + 1][0])
+            if hit is not None:
+                cut = (j, hit)
+                break
+        if cut is None:
+            i += 1
+            continue
+        j, hit = cut
+        pts = pts[: i + 1] + [(hit, pts[i + 1][1])] + pts[j + 1 :]
+        i += 1
+    return pts
+
+
+def _track_segments_near(track, points, reach):
+    """Segmentos da centerline dentro da caixa de ``points`` ampliada por ``reach``.
+
+    So eles podem estar perto da pit lane; filtrar antes reduz o custo das
+    medidas de distancia, que rodam uma vez por layout.
+    """
+
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    lo_x, hi_x = min(xs) - reach, max(xs) + reach
+    lo_y, hi_y = min(ys) - reach, max(ys) + reach
+    return [
+        (a, b)
+        for a, b in zip(track, track[1:])
+        if max(a[0], b[0]) >= lo_x
+        and min(a[0], b[0]) <= hi_x
+        and max(a[1], b[1]) >= lo_y
+        and min(a[1], b[1]) <= hi_y
+    ]
+
+
+def _min_dist_to_segments(p, segs) -> float:
+    """Menor distancia de ``p`` ate os segmentos (nao so ate os vertices).
+
+    Com vertices espacados, a distancia ao vertice superestima a folga e
+    deixaria pixels da faixa sobre o asfalto entre dois vertices.
+    """
+
+    best = float("inf")
+    px, py = p
+    for a, b in segs:
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        seg2 = dx * dx + dy * dy
+        f = 0.0 if seg2 == 0 else max(
+            0.0, min(1.0, ((px - a[0]) * dx + (py - a[1]) * dy) / seg2)
+        )
+        d2 = (px - a[0] - f * dx) ** 2 + (py - a[1] - f * dy) ** 2
+        if d2 < best:
+            best = d2
+    return best**0.5
 
 
 def _unit_normals(unit):
@@ -452,6 +582,7 @@ class TrackView(arcade.View):
         live: bool = False,
         live_poll: "Callable[[], None] | None" = None,
         prebuilt: "dict | None" = None,
+        on_abort_live: "Callable[[], None] | None" = None,
     ) -> None:
         """``notices`` sao avisos de quem disparou a corrida (origem do grid,
         opcoes ignoradas pelo motor), mostrados no canto superior direito.
@@ -474,6 +605,10 @@ class TrackView(arcade.View):
         # de eventos do backend a cada quadro. ``live_poll`` faz essa drenagem
         # (fatias de trajetoria -> ``apply_live_chunk``; resultado -> ``finish_live``).
         self._live_poll = live_poll
+        # Abortar o calculo a partir da visualizacao ao vivo (cancela o backend
+        # e volta a configuracao). So vale enquanto a corrida ainda e calculada.
+        self._on_abort_live = on_abort_live
+        self._abort_hover = False
         self._tournament = tournament
         self._track_data = track
         # Lista de simulacoes salvas de onde a corrida foi aberta; sem ela, nao
@@ -491,7 +626,19 @@ class TrackView(arcade.View):
         self._pit_service_m = (race.get("pit_lane_2d") or {}).get("service_distance_m")
         self._pit_entry_m = (race.get("pit_lane_2d") or {}).get("entry_distance_m", 0.0)
         self._pit_exit_m = (race.get("pit_lane_2d") or {}).get("exit_distance_m", 0.0)
+        # Comprimento do caminho dos boxes no motor: ``pit_distance_m`` do carro
+        # vai de 0 a este valor. ``_build_pit_screen`` reparametriza o traçado de
+        # tela sobre este intervalo para ``_pit_pos_at`` casar com o desenho.
+        self._pit_length_m = (race.get("pit_lane_2d") or {}).get("length_m", 0.0)
+        # Fração de ``usable_m`` em que o motor deixa o carro na entrada dos
+        # boxes. Corridas salvas antes de ``spatial-pit-lane-v3`` não a trazem;
+        # nelas o motor usava 0.75.
+        self._pit_approach_fraction = (race.get("pit_lane_2d") or {}).get(
+            "approach_lateral_fraction", 0.75
+        )
         self._pit_distances = [p[0] for p in self._pit_path]
+        # Telemetria crua da fixture, projetada; usada so para detectar o lado.
+        self._pit_screen_raw = []
         # O caminho aberto usa a mesma transformação da pista, inclusive nas
         # conexões de entrada/saída exportadas pelo motor.
         unit, self._aspect = _normalize(
@@ -500,6 +647,9 @@ class TrackView(arcade.View):
         self._unit = _smooth_closed(unit[: len(pts)])
         self._pit_unit = unit[len(pts) :]
         self._pit_screen = []
+        # Caminho que o carro segue nos boxes; difere da faixa desenhada so nas
+        # rampas (ver ``_build_pit_screen``).
+        self._pit_car_screen = []
         self._lap_length = track["lap_length_m"]
         track_physical = track.get("speed_profile_physical")
 
@@ -643,6 +793,17 @@ class TrackView(arcade.View):
         # Contador de progresso do calculo, no canto, enquanto a corrida ainda
         # e computada (playback incremental, Opcao A): "voltas calculadas N/Y".
         self._live_hint = arcade.Text("", 20, 0, _HEADER_COLOR, 12)
+        # Rotulo do botao "Abortar" do modo ao vivo.
+        self._abort_text = arcade.Text(
+            "Abortar simulação",
+            0,
+            0,
+            PRIMARY_TEXT_COLOR,
+            13,
+            bold=True,
+            anchor_x="center",
+            anchor_y="center",
+        )
         # Voltas ja calculadas pelo backend (vem dos eventos ``progress`` do
         # stream, encaminhados pela tela de carregamento). (0, 0) ate o primeiro.
         self._live_progress: tuple[int, int] = (0, 0)
@@ -899,6 +1060,15 @@ class TrackView(arcade.View):
             return _ARROW_WIDTH
         return _BAR_WIDTHS[name]
 
+    def _abort_rect(self):
+        """(left, bottom, width, height) do botao 'Abortar', no canto inferior.
+
+        So usado no modo ao vivo, enquanto a corrida ainda e calculada; fica a
+        esquerda, longe da barra de botoes do fim (a direita).
+        """
+
+        return (320, _BAR_BOTTOM, 200, _BAR_HEIGHT)
+
     def _switch_rect(self):
         """(left, bottom, width, height) do botao 'Salvar corrida'."""
 
@@ -997,6 +1167,28 @@ class TrackView(arcade.View):
         lane_min, _ = self._lane_px_limits()
         return max(lane_min, total_px) / 2.0
 
+    def _pit_side(
+        self, screen: list[tuple[float, float]], lane_px: float
+    ) -> float:
+        """Lado (+1/-1) da pista onde a fixture dos boxes fica, no espaço de tela.
+
+        A telemetria crua da fixture e irregular, mas basta para decidir o LADO:
+        projeta o ponto medio dela sobre a normal de tela no ponto da centerline
+        mais proximo e usa o sinal. O traçado em si NAO usa a telemetria crua
+        (ver docstring de ``_build_pit_screen``).
+        """
+
+        if not self._pit_screen_raw:
+            return 1.0
+        px, py = self._pit_screen_raw[len(self._pit_screen_raw) // 2]
+        # Ponto da centerline no meio do intervalo entrada->saida, com sua normal.
+        mid = self._pit_entry_m + (
+            (self._pit_exit_m - self._pit_entry_m) % self._lap_length
+        ) / 2.0
+        cx, cy, nx, ny = self._space_pos_at(screen, lane_px, mid, 0.0)
+        side = (px - cx) * nx + (py - cy) * ny
+        return 1.0 if side >= 0 else -1.0
+
     def _build_pit_screen(
         self,
         screen: list[tuple[float, float]],
@@ -1005,13 +1197,199 @@ class TrackView(arcade.View):
         draw_w: float,
         draw_h: float,
     ) -> list[tuple[float, float]]:
-        """Traçado dos boxes na tela, tal como o motor o exporta (sem ajuste visual).
+        """Traçado dos boxes na tela, parametrico, no espaço da pista e dos carros.
 
-        Limitação conhecida: em algumas pistas (por exemplo Mônaco) o traçado da
-        fixture fica sobre outro trecho da pista. Os índices seguem os de
-        ``_pit_path``, então ``_pit_distances`` continua válido.
+        Construido inteiramente em ``(distance_m, lateral_m)`` e convertido por
+        ``_space_pos_at`` (a mesma funcao que posiciona o asfalto e os carros),
+        de modo que a faixa acompanhe exatamente a pista em qualquer pista e
+        qualquer zoom. A telemetria crua da fixture so define o LADO
+        (``_pit_side``); o traçado e sintetico:
+
+        - DUAS polilinhas com a mesma amostragem: a faixa desenhada (devolvida)
+          tem as pontas na borda do asfalto; o caminho do carro
+          (``self._pit_car_screen``) tem as pontas no lateral real em que o
+          motor deixa o carro (``usable * 0.75``). Elas so diferem nas rampas;
+          assim a faixa fica fora da pista e o carro entra sem salto;
+        - corpo RETO (linha de tela entre as pontas das rampas), deslocado
+          ``body_off = half_px + _PIT_LANE_CLEARANCE_PX`` px do eixo, SEMPRE
+          fora do asfalto;
+        - rampas curtas (``_PIT_LANE_RAMP_M`` m) que AVANCAM ao longo da pista
+          enquanto se afastam lateralmente (``smoothstep``), dando a diagonal
+          suave em vez de um "L" de 90 graus ou um gancho.
+
+        Reparametriza ``self._pit_distances`` pelo comprimento de arco sintetico,
+        reescalado para ``[0, length_m]`` do motor, para ``_pit_pos_at`` (carro
+        nos boxes) interpolar este mesmo traçado a partir de ``pit_distance_m``.
         """
-        return [(off_x + ux * draw_w, off_y + uy * draw_h) for ux, uy in self._pit_unit]
+
+        # Telemetria crua projetada, guardada so para detectar o lado.
+        self._pit_screen_raw = [
+            (off_x + ux * draw_w, off_y + uy * draw_h) for ux, uy in self._pit_unit
+        ]
+        lane_px = self._lane_scale_px(screen)
+        side = self._pit_side(screen, lane_px)
+
+        # Deslocamentos em PIXELS (pre-zoom), nao em metros. A medicao PITDUMP
+        # mostrou que converter a meia-largura DESENHADA de volta a metros
+        # (edge_m) produzia valores sem sentido (15 m numa pista de 12 m) porque
+        # o asfalto e desenhado com piso de legibilidade, nao com a largura
+        # fisica. Trabalhar direto em px, ao longo da normal projetada, casa a
+        # faixa com a borda do asfalto por construcao.
+        #
+        # ``_apply_zoom`` e uma escala UNIFORME: um offset de K px pre-zoom vira
+        # K*zoom px pos-zoom, e ``track_half_px`` tambem escala por zoom (o piso
+        # ``_TRACK_LANE_MIN_PX*zoom`` e ``width_m*lane_px*zoom`` crescem juntos).
+        # Logo a faixa fica sempre ``_PIT_LANE_CLEARANCE_PX*zoom`` px FORA da
+        # borda, em qualquer zoom.
+        # Meia-largura desenhada do asfalto, PRE-zoom. NAO usamos
+        # ``_track_half_px``, que embute ``self._zoom`` no piso (via
+        # ``_lane_px_limits``): como este traçado e montado pre-zoom e so depois
+        # passa por ``_apply_zoom`` (escala uniforme por zoom), aplicar o piso
+        # ja zoomado aqui multiplicaria o zoom duas vezes — foi o que a medicao
+        # PITDUMP mostrou (``track_half_px`` ia de 7 a 56 px com o zoom). Com o
+        # piso SEM zoom, ``_apply_zoom`` escala a faixa pelo mesmo fator do
+        # asfalto, e a folga em px fica constante em relacao a borda.
+        width_m = self._space_2d.get("width_m", 12.0)
+        car_w = self._space_2d.get("car_width_m", 2.0)
+        half_px = max(_TRACK_LANE_MIN_PX, width_m * lane_px) / 2.0
+        # As PONTAS do caminho comecam EXATAMENTE onde o motor deixa o carro ao
+        # chegar: ele desloca a lateral para ``entry_side * usable * 0.75`` (m)
+        # nos 60 m antes da entrada, com avanco real, e a trajetoria carrega
+        # esse ``lateral_m``. Ancorar a ponta nesse mesmo lateral faz o caminho
+        # continuar o movimento real do carro, sem salto nem deslize lateral
+        # inventado. ``usable = meia-largura - meia-largura-do-carro`` (igual ao
+        # motor), convertido a px pela escala atual.
+        usable_m = max(0.5, width_m / 2.0 - car_w / 2.0)
+        # Duas pontas diferentes, uma por requisito:
+        # - ``edge_off``: ponta da faixa DESENHADA, na borda do asfalto;
+        # - ``car_off``: ponta do caminho que o CARRO segue, no lateral real em
+        #   que o motor o deixa (``usable * 0.75``), que cai DENTRO do asfalto
+        #   desenhado (o piso de legibilidade desenha a pista ~2,6x mais larga).
+        # Usar uma ponta so para os dois obrigava a escolher entre faixa no meio
+        # da pista ou carro teletransportando.
+        # Nenhum pixel da faixa sobre a pista, e nenhum vão: o EIXO da faixa
+        # fica a meia espessura do traço mais a meia espessura da linha de borda
+        # do asfalto, além da borda. Essas espessuras são px de TELA (não escalam
+        # com ``_apply_zoom``), mas este traçado é pré-zoom e depois é
+        # multiplicado por ``self._zoom``. Por isso a folga é calculada com a
+        # espessura pós-zoom e dividida pelo zoom: na tela ela fica constante e
+        # o contorno da faixa encosta na borda do asfalto em qualquer zoom.
+        # O traçado fica em cache por layout (``_projected``), sem depender do
+        # zoom; usa a folga de zoom 1, a maior (a folga relativa so diminui com
+        # zoom). Como as pontas ficam em ``car_off`` e nao em ``edge_off``, isso
+        # nao abre vao na ligacao com a pista.
+        stroke_margin = (
+            _pit_lane_stroke_px(lane_px) / 2.0 + _TRACK_EDGE_LINE_PX / 2.0 + 0.5
+        )
+        edge_off = half_px + stroke_margin
+        # Mesma escala lateral de exibição usada nos carros (``_lateral_scale``),
+        # para a ponta coincidir com o carro desenhado.
+        car_off = (
+            usable_m
+            * self._pit_approach_fraction
+            * lane_px
+            * self._lateral_scale(lane_px, _TRACK_LANE_MIN_PX)
+        )
+        # O CORPO fica inteiro fora do asfalto (``edge_off`` ja desconta a
+        # espessura do traco), a uma folga da borda desenhada.
+        body_off = max(edge_off, half_px + _PIT_LANE_CLEARANCE_PX)
+
+        length_m = (self._pit_exit_m - self._pit_entry_m) % self._lap_length
+        if length_m <= 0:
+            length_m = self._lap_length
+        ramp = min(_PIT_LANE_RAMP_M, length_m / 2.0)
+        step = max(2.0, length_m / 200.0)
+
+        # Converte um offset em px para o ``lateral_m`` que ``_space_pos_at``
+        # espera (ele faz ``lateral_m * lane_px``), para reaproveitar a mesma
+        # normal projetada do asfalto e dos carros.
+        def at(dist: float, off_px: float) -> tuple[float, float]:
+            lat_m = side * off_px / lane_px if lane_px else 0.0
+            return self._space_pos_at(screen, lane_px, dist, lat_m)[:2]
+
+        n_ramp = max(2, int(ramp / step))
+
+        # Perfil de afastamento ao longo da distancia: rampa de entrada
+        # (car_off -> body_off), corpo a ``body_off`` e rampa de saida
+        # (body_off -> car_off). A faixa acompanha a pista como curva PARALELA
+        # (uma reta entre as pontas virava corda e cortava a pista no grampo de
+        # Spa).
+        n_total = max(2 * n_ramp + 1, int(length_m / step))
+        dists = [self._pit_entry_m + length_m * k / n_total for k in range(n_total + 1)]
+
+        def base_off(d: float) -> float:
+            s = d - self._pit_entry_m
+            if s < ramp:
+                return car_off + (body_off - car_off) * _smoothstep(s / ramp)
+            if s > length_m - ramp:
+                return car_off + (body_off - car_off) * _smoothstep((length_m - s) / ramp)
+            return body_off
+
+        base = [base_off(d) for d in dists]
+        # Afastamento VIAVEL em cada ponto: o maior entre ``edge_off`` e o
+        # afastamento base que deixa o traco fora de QUALQUER trecho da pista.
+        # Onde nem ``edge_off`` cabe (dois trechos proximos, como a cunha do
+        # grampo de Spa), a faixa volta para a lateral da propria pista
+        # (``car_off``). Abaixo de ``edge_off`` (pontas das rampas) a faixa
+        # encosta no proprio trecho de proposito, entao nao ha verificacao.
+        segs = _track_segments_near(
+            screen, [at(d, body_off) for d in dists] + [at(d, car_off) for d in dists],
+            body_off + 2.0,
+        )
+
+        def fits(d: float, off: float) -> bool:
+            return _min_dist_to_segments(at(d, off), segs) >= edge_off
+
+        feasible = []
+        for d, b in zip(dists, base):
+            if b <= edge_off or fits(d, b):
+                feasible.append(b)
+            elif not fits(d, edge_off):
+                feasible.append(car_off)
+            else:
+                lo, hi = edge_off, b  # lo cabe, hi nao: busca binaria
+                for _ in range(10):
+                    mid = (lo + hi) / 2.0
+                    if fits(d, mid):
+                        lo = mid
+                    else:
+                        hi = mid
+                feasible.append(lo)
+        # O deficit (quanto foi preciso recolher) e dilatado e suavizado ao
+        # longo de uma rampa, para a faixa recolher aos poucos em vez de dobrar.
+        # Sem deficit, o perfil base fica exatamente como era.
+        deficit = [b - f for b, f in zip(base, feasible)]
+        k = n_ramp
+        dilated = [
+            max(deficit[max(0, i - k) : i + k + 1]) for i in range(len(deficit))
+        ]
+        smoothed = [
+            sum(dilated[max(0, i - k) : i + k + 1])
+            / len(dilated[max(0, i - k) : i + k + 1])
+            for i in range(len(dilated))
+        ]
+        offs = [max(car_off, b - s) for b, s in zip(base, smoothed)]
+        offs[0], offs[-1] = car_off, car_off
+        # Por dentro de curvas fechadas a paralela forma lacos; corte-os.
+        pit_screen = [
+            p for p, _ in _remove_loops([(at(d, o), d) for d, o in zip(dists, offs)])
+        ]
+        # O carro segue exatamente a faixa desenhada: ela nasce no lateral em que
+        # o carro chega (ver ``pit_screen`` acima), entao nao ha vao a pular.
+        car_screen = pit_screen
+        self._pit_car_screen = car_screen
+
+        # Reparametriza as distancias do carro pelo comprimento de arco do
+        # caminho do CARRO, reescalado para o ``length_m`` do motor
+        # (``pit_distance_m`` vai de 0 a length_m), para ``_pit_pos_at``.
+        arc = [0.0]
+        for a, b in zip(car_screen, car_screen[1:]):
+            arc.append(arc[-1] + ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5)
+        total = arc[-1] or 1.0
+        engine_len = self._pit_length_m or total
+        self._pit_distances = [s / total * engine_len for s in arc]
+
+        return pit_screen
 
     def _projected(self) -> list[tuple[float, float]]:
         """Projete a geometria normalizada no tamanho atual da janela."""
@@ -1040,13 +1418,21 @@ class TrackView(arcade.View):
             # A normal só é perpendicular no espaço projetado da janela.
             self._normals = _unit_normals(screen)
         if self._pit_unit and self._is_2d:
-            self._pit_screen = self._build_pit_screen(
-                screen, off_x, off_y, draw_w, draw_h
-            )
+            # O traçado dos boxes so depende do layout pre-zoom; e caro (curva
+            # paralela, lacos, afastamento), entao fica em cache por layout.
+            key = (off_x, off_y, draw_w, draw_h)
+            if getattr(self, "_pit_cache_key", None) != key:
+                self._pit_cache_key = key
+                self._pit_pre = self._build_pit_screen(
+                    screen, off_x, off_y, draw_w, draw_h
+                )
+            self._pit_screen = self._pit_pre
+            self._pit_car_screen = self._pit_pre
         else:
             self._pit_screen = [
                 (off_x + ux * draw_w, off_y + uy * draw_h) for ux, uy in self._pit_unit
             ]
+            self._pit_car_screen = self._pit_screen
         # Caixa sem zoom (limita o arrasto), depois o zoom e o deslocamento na pista
         # e no pit lane. Carros e faixa usam esta mesma geometria, entao acompanham.
         xs = [point[0] for point in screen]
@@ -1054,6 +1440,7 @@ class TrackView(arcade.View):
         self._base_bbox = (min(xs), max(xs), min(ys), max(ys))
         screen = self._apply_zoom(screen)
         self._pit_screen = self._apply_zoom(self._pit_screen)
+        self._pit_car_screen = self._apply_zoom(self._pit_car_screen)
         return screen
 
     # -- zoom e arrasto da pista ----------------------------------------------------
@@ -1279,6 +1666,12 @@ class TrackView(arcade.View):
 
     def on_mouse_motion(self, x, y, dx, dy) -> None:
         x, y = self._logical_pointer(x, y)
+        self._abort_hover = (
+            self._live
+            and self._on_abort_live is not None
+            and not self._results_available
+            and self._in_rect(x, y, self._abort_rect())
+        )
         self._switch_hover = self._saveable and self._in_rect(x, y, self._switch_rect())
         self._end_hover = self._in_rect(x, y, self._end_rect())
         self._results_hover = self._in_rect(x, y, self._results_rect())
@@ -1292,6 +1685,16 @@ class TrackView(arcade.View):
 
     def on_mouse_press(self, x, y, button, modifiers) -> None:
         x, y = self._logical_pointer(x, y)
+        # Abortar o calculo (so no modo ao vivo, enquanto ainda calcula): cancela
+        # o backend e volta a configuracao, sem esperar a corrida inteira.
+        if (
+            self._live
+            and self._on_abort_live is not None
+            and not self._results_available
+            and self._in_rect(x, y, self._abort_rect())
+        ):
+            self._on_abort_live()
+            return
         # Os botoes da barra inferior valem quando ha resultado: fora do modo ao
         # vivo, ou ao vivo apos o ``done`` (``_results_available``). Resultados e
         # "Pular pro fim" montam o history sob demanda (``_ensure_full_applied``)
@@ -1507,8 +1910,9 @@ class TrackView(arcade.View):
             ),
         )
         d0, d1 = self._pit_distances[i - 1], self._pit_distances[i]
-        x0, y0 = self._pit_screen[i - 1]
-        x1, y1 = self._pit_screen[i]
+        # Caminho do CARRO (nasce no lateral real dele), nao a faixa desenhada.
+        x0, y0 = self._pit_car_screen[i - 1]
+        x1, y1 = self._pit_car_screen[i]
         # Pontas repetidas (mesma distância) não têm trecho: usa o próprio ponto.
         f = max(0.0, min(1.0, (distance_m - d0) / (d1 - d0))) if d1 > d0 else 0.0
         length = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5 or 1.0
@@ -1532,6 +1936,23 @@ class TrackView(arcade.View):
         )
         lap_m = self._space_2d.get("lap_length_m") or self._lap_length or 1.0
         return perimeter_px / lap_m
+
+    def _lateral_scale(self, lane_px: float, lane_min_px: float) -> float:
+        """Fator que leva a lateral física do carro para o asfalto DESENHADO.
+
+        O asfalto é desenhado com piso de legibilidade (``lane_min_px``): numa
+        pista longa ele fica ~2,6x mais largo que o físico. Sem este fator, o
+        carro encostado na borda útil aparecia a um terço da meia-largura
+        desenhada, como se estivesse no meio da pista. É só apresentação: o
+        motor continua em metros físicos. ``lane_px`` e ``lane_min_px`` devem
+        estar na mesma escala (ambos pré-zoom ou ambos pós-zoom); a razão não
+        depende do zoom.
+        """
+
+        physical_px = self._space_2d.get("width_m", 12.0) * lane_px
+        if physical_px <= 0:
+            return 1.0
+        return max(lane_min_px, physical_px) / physical_px
 
     def _space_pos_at(self, screen, lane_px: float, distance_m: float, lateral_m: float):
         """``(x, y)`` de tela a ``distance_m`` com deslocamento ``lateral_m``.
@@ -1621,11 +2042,13 @@ class TrackView(arcade.View):
             )
         )
         shapes.append(
-            arcade.shape_list.create_line_strip([*left_edge, left_edge[0]], edge, 1.5)
+            arcade.shape_list.create_line_strip(
+                [*left_edge, left_edge[0]], edge, _TRACK_EDGE_LINE_PX
+            )
         )
         shapes.append(
             arcade.shape_list.create_line_strip(
-                [*right_edge, right_edge[0]], edge, 1.5
+                [*right_edge, right_edge[0]], edge, _TRACK_EDGE_LINE_PX
             )
         )
         self._lane_shapes = shapes
@@ -1689,6 +2112,8 @@ class TrackView(arcade.View):
         length_m = self._space_2d.get("car_length_m", 5.0)
         width_m = self._space_2d.get("car_width_m", 2.0)
         half_len, half_wid = _car_half_size_px(length_m, width_m, lane_px)
+        # Lateral na escala do asfalto desenhado (ver ``_lateral_scale``).
+        lateral_scale = self._lateral_scale(lane_px, self._lane_px_limits()[0])
         self._speed_kmh = {}
         for driver_id, laps in self._playback.on_track(self._elapsed):
             spatial = self._spatial_at(driver_id, self._elapsed)
@@ -1711,9 +2136,20 @@ class TrackView(arcade.View):
                 and point.pit_distance_m is not None
                 and self._pit_screen
             ):
+                # O carro nos boxes segue o caminho dos boxes (``_pit_pos_at``).
+                # NAO inventamos o movimento de entrada no frontend: o motor ja
+                # desloca o carro para o lado dos boxes NOS 60 m antes da entrada
+                # (``target_lateral_m = entry_side * usable * 0.75``, com avanco
+                # longitudinal real), e a trajetoria exportada carrega esse
+                # ``lateral_m``. Os quadros de pista ja desenham esse movimento;
+                # aqui so seguimos o caminho. A conexao e suave porque o caminho
+                # COMECA/TERMINA nesse mesmo lateral do motor (``car_off`` em
+                # ``_build_pit_screen``).
                 x, y, nx, ny = self._pit_pos_at(point.pit_distance_m)
             else:
-                x, y, nx, ny = self._space_pos_at(screen, lane_px, dist, lateral)
+                x, y, nx, ny = self._space_pos_at(
+                    screen, lane_px, dist, lateral * lateral_scale
+                )
             self._car_anchors[driver_id] = (x, y)
             # Tangente = perpendicular da normal; orienta o retangulo na pista.
             tx, ty = -ny, nx
@@ -1802,12 +2238,21 @@ class TrackView(arcade.View):
             )
             self._clip_to_track_area(True)
             if self._is_2d:
-                self._draw_track_2d(screen, track_color)
-                # A pit lane corre ao lado da pista: desenhada depois da faixa, ela
-                # nao e coberta pelo asfalto onde os dois se aproximam.
+                # A pit lane e desenhada ANTES do asfalto: o trecho em que ela
+                # encosta na pista (pontas das rampas, onde o carro deixa ou
+                # volta a faixa lateral) fica coberto pelo asfalto, e a faixa
+                # aparece nascendo da borda. Sem isso, carros correndo na faixa
+                # lateral pareciam passar por cima da pit lane. O traçado e a
+                # fisica nao mudam; so a ordem de pintura. ``_ensure_lane_geometry``
+                # vem antes para ``_lane_px`` ja estar atualizado neste quadro.
+                self._ensure_lane_geometry(screen, track_color)
                 if self._pit_screen:
+                    # Espessura via ``_pit_lane_stroke_px``: a mesma que
+                    # ``_build_pit_screen`` usa para manter a faixa fora da pista.
                     arcade.draw_line_strip(
-                        self._pit_screen, (190, 146, 52), max(5.0, 4.0 * self._lane_px)
+                        self._pit_screen,
+                        (190, 146, 52),
+                        _pit_lane_stroke_px(self._lane_px),
                     )
                     arcade.draw_line_strip(
                         self._pit_screen, (64, 68, 74), max(3.0, 3.0 * self._lane_px)
@@ -1815,6 +2260,7 @@ class TrackView(arcade.View):
                     if self._pit_service_m is not None:
                         sx, sy, _, _ = self._pit_pos_at(self._pit_service_m)
                         arcade.draw_circle_filled(sx, sy, 3, (245, 197, 66))
+                self._draw_track_2d(screen, track_color)
                 self._draw_start_finish_line(screen)
                 self._draw_cars_2d(screen)
             else:
@@ -1875,6 +2321,12 @@ class TrackView(arcade.View):
                     else:
                         self._live_hint.text = "Calculando a corrida…"
                     self._draw_label(self._live_hint, 20, 44)
+                    # Abortar (so enquanto ainda calcula): cancela o backend e
+                    # volta a configuracao, sem esperar a corrida inteira.
+                    if self._on_abort_live is not None:
+                        self._draw_button(
+                            self._abort_rect(), self._abort_text, self._abort_hover
+                        )
                 if self._saveable:
                     self._draw_button(
                         self._switch_rect(),

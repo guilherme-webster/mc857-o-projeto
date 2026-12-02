@@ -321,11 +321,22 @@ class SimulationLoadingView(arcade.View):
         track_payload = self._track_payloads[first_circuit]
         first, rest = self._live_chunks[0], self._live_chunks[1:]
         self._live_view = self._on_live_start(
-            self._live_meta, first, track_payload, self._pump
+            self._live_meta, first, track_payload, self._pump, self.abort_live
         )
         for chunk in rest:
             self._live_view.apply_live_chunk(chunk)
         self._live_chunks = []
+
+    def abort_live(self) -> None:
+        """Aborte o calculo a partir da visualizacao ao vivo e volte a config.
+
+        A tela de loading ja nao esta visivel (a TrackView ao vivo a substituiu),
+        mas o ``Event`` de cancelamento continua observado pelo worker/SSE:
+        seta-lo interrompe o backend. Em seguida volta para a configuracao.
+        """
+
+        self._cancel.set()
+        self._return_to_form("Simulação abortada.", SECONDARY_TEXT_COLOR)
 
     # -- acoes -------------------------------------------------------------------
 
