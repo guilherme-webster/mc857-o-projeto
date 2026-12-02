@@ -28,11 +28,28 @@ class PitLaneParameters:
     lateral_clearance_m: float = 6.0
     #: Lado dos boxes em relação ao sentido da volta: +1 esquerda, -1 direita.
     lateral_side: int = 1
+    #: Distância (m) antes da entrada em que o carro passa a buscar o lado dos
+    #: boxes. Na v2 eram 60 m fixos: a ~200 km/h isso é menos de 1 s, e o carro
+    #: trocava de faixa no último instante. Escolha heurística, não medida (v3).
+    approach_distance_m: float = 400.0
+    #: Fração de ``usable_m`` em que o carro se posiciona na aproximação
+    #: (1.0 = encostado na borda útil do lado dos boxes). Heurística (v3).
+    approach_lateral_fraction: float = 1.0
+    #: Distância (m) após a saída em que o carro segue colado do lado dos boxes
+    #: antes de voltar a escolher a faixa (espelho da aproximação). Na v2 ele ia
+    #: direto ao centro. Heurística (v3).
+    exit_merge_distance_m: float = 120.0
     origin: str = "assumed"
-    parameter_version: str = "spatial-pit-lane-v2"
+    parameter_version: str = "spatial-pit-lane-v3"
 
     def __post_init__(self) -> None:
-        for name in ("speed_limit_kmh", "service_time_s", "merge_gap_m"):
+        for name in (
+            "speed_limit_kmh",
+            "service_time_s",
+            "merge_gap_m",
+            "approach_distance_m",
+            "exit_merge_distance_m",
+        ):
             value = getattr(self, name)
             if (
                 isinstance(value, bool)
@@ -51,6 +68,14 @@ class PitLaneParameters:
             raise ValueError("lateral_clearance_m deve ser não negativo e finito")
         if self.lateral_side not in (1, -1) or isinstance(self.lateral_side, bool):
             raise ValueError("lateral_side deve ser 1 (esquerda) ou -1 (direita)")
+        fraction = self.approach_lateral_fraction
+        if (
+            isinstance(fraction, bool)
+            or not isinstance(fraction, (int, float))
+            or not isfinite(fraction)
+            or not 0 < fraction <= 1
+        ):
+            raise ValueError("approach_lateral_fraction deve estar em (0, 1]")
         if (
             self.origin != "assumed"
             or not isinstance(self.parameter_version, str)

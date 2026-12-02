@@ -261,6 +261,12 @@ class CarSpaceState:
     #: classificatória continua em ``distance_m``; não é a extensão do atalho.
     pit_request: PitStopRequest | None = None
     pit_state: PitLaneState | None = None
+    #: Depois de sair dos boxes, o carro segue colado do lado dos boxes
+    #: (``pit_merge_lateral_m``) ate ``pit_merge_until_m`` (distancia de
+    #: corrida), espelhando a aproximacao da entrada; so entao volta a decidir a
+    #: faixa livremente. ``None`` fora desse trecho.
+    pit_merge_lateral_m: float | None = None
+    pit_merge_until_m: float | None = None
     #: Estado de recursos emitido nos snapshots; atualizado pelo domínio a
     #: cada movimento, inclusive serviço/fila dos boxes.
     fuel_kg: float | None = None
@@ -531,6 +537,10 @@ def _advance_pit_lane(
                 car.pit_state = None
                 car.pit_request = None
                 car.target_lateral_m = car.lateral_m
+                # Volta a pista pela faixa do lado dos boxes (o lateral com que
+                # entrou) e so a deixa apos ``exit_merge_distance_m``.
+                car.pit_merge_lateral_m = car.lateral_m
+                car.pit_merge_until_m = car.distance_m + parameters.exit_merge_distance_m
                 event("exit")
             break
 
@@ -803,9 +813,13 @@ def integrate_field(
                 car.pit_request is not None
                 and pit_lane is not None
                 and len(pit_lane.points) > 1
-                and 0 < car.pit_request.entry_distance_m - car.distance_m <= 60.0
+                and 0
+                < car.pit_request.entry_distance_m - car.distance_m
+                <= pit_parameters.approach_distance_m
             ):
-                # Carro que vai parar nos boxes vai para o lado da entrada do pit lane:
+                # Carro que vai parar nos boxes vai para o lado da entrada do pit
+                # lane com antecedência (``approach_distance_m``), como um piloto
+                # real que se posiciona na faixa dos boxes antes da linha:
                 p_enter = pit_lane.points[1]
                 c_x, c_y = track.position(car.pit_request.entry_distance_m, 0.0)
                 pos_l = track.position(car.pit_request.entry_distance_m, 1.0)
@@ -813,8 +827,20 @@ def integrate_field(
                 dx, dy = p_enter[1] - c_x, p_enter[2] - c_y
                 entry_side = 1.0 if (dx * nx + dy * ny) >= 0 else -1.0
                 car.overtaking = None
-                car.target_lateral_m = entry_side * usable * 0.75
+                car.target_lateral_m = (
+                    entry_side * usable * pit_parameters.approach_lateral_fraction
+                )
+            elif (
+                car.pit_merge_until_m is not None
+                and car.distance_m < car.pit_merge_until_m
+            ):
+                # Saida dos boxes: espelho da entrada. O carro segue colado do
+                # lado dos boxes, sem disputar posicao, ate o fim do trecho.
+                car.overtaking = None
+                car.target_lateral_m = car.pit_merge_lateral_m
             else:
+                car.pit_merge_lateral_m = None
+                car.pit_merge_until_m = None
                 car.target_lateral_m = _lane_decision(
                     car,
                     by_id,

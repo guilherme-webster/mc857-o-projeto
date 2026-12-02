@@ -562,6 +562,9 @@ def simulate_2d_race(
             "exit_distance_m": pit_lane.exit_distance_m,
             "service_distance_m": pit_lane.service_distance_m,
             "length_m": pit_lane.length_m,
+            # Lateral (fração de ``usable_m``) em que o carro chega à entrada;
+            # o frontend ancora o caminho do carro nos boxes nesse ponto.
+            "approach_lateral_fraction": pit_parameters.approach_lateral_fraction,
         }
         if pit_lane is not None
         else None
@@ -1950,6 +1953,7 @@ def simulate_2d_race(
             "exit_distance_m": pit_lane.exit_distance_m,
             "service_distance_m": pit_lane.service_distance_m,
             "length_m": pit_lane.length_m,
+            "approach_lateral_fraction": pit_parameters.approach_lateral_fraction,
         }
         result["assumptions"].append(
             {
@@ -1957,6 +1961,9 @@ def simulate_2d_race(
                 "origin": pit_parameters.origin,
                 "parameter_version": pit_parameters.parameter_version,
                 "speed_limit_kmh": pit_parameters.speed_limit_kmh,
+                "approach_distance_m": pit_parameters.approach_distance_m,
+                "exit_merge_distance_m": pit_parameters.exit_merge_distance_m,
+                "approach_lateral_fraction": pit_parameters.approach_lateral_fraction,
                 "service_time_s": pit_parameters.service_time_s,
                 "merge_gap_m": pit_parameters.merge_gap_m,
                 "refuel_rate_kg_per_s": (

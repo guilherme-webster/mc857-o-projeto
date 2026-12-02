@@ -304,6 +304,28 @@ como `assumed` no resultado (`pit_lane_2d` e `assumptions`).
   então os metros que o motor cobra na pit lane mudam um pouco, junto com o tempo
   de percurso dos boxes.
 
+### 6.2 Aproximação da entrada dos boxes (`spatial-pit-lane-v3`)
+
+Na v2, o carro só buscava o lado dos boxes nos últimos 60 m antes da entrada e
+parava em `0.75 * usable_m`. A cerca de 200 km/h, 60 m equivalem a menos de 1 s,
+então o carro trocava de faixa no último instante. A v3 declara dois parâmetros
+em `PitLaneParameters`:
+
+- `approach_distance_m = 400`: distância antes da entrada em que o carro passa a
+  buscar o lado dos boxes. Com a troca lateral a 6 m/s, ele chega à borda útil
+  bem antes da linha.
+- `approach_lateral_fraction = 1.0`: o carro encosta na borda útil do lado dos
+  boxes (`usable_m`), em vez de parar em 75% dela.
+
+- `exit_merge_distance_m = 120`: depois de sair dos boxes, o carro segue colado
+  do lado dos boxes por esse trecho, sem disputar posição, e só então volta a
+  escolher a faixa. É o espelho da aproximação; na v2 ele ia direto ao centro.
+
+Os três valores são escolhidos, não medidos (`assumed`). Todos aparecem em
+`assumptions`, e `pit_lane_2d` exporta `approach_lateral_fraction` para o
+frontend ancorar o caminho do carro nos boxes nesse lateral. Corridas salvas
+antes da v3 não trazem o campo, e o frontend usa 0.75 para elas.
+
 `HeuristicPitStrategy` decide no início de cada volta:
 
 1. **Regra econômica:** para se o custo de continuar no jogo atual até o fim
