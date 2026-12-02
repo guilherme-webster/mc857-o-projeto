@@ -326,6 +326,17 @@ Os três valores são escolhidos, não medidos (`assumed`). Todos aparecem em
 frontend ancorar o caminho do carro nos boxes nesse lateral. Corridas salvas
 antes da v3 não trazem o campo, e o frontend usa 0.75 para elas.
 
+- **Reprodutibilidade:** a v3 muda a trajetória da aproximação e da saída dos
+  boxes. Como ultrapassagens e contatos emergem da proximidade espacial, essa
+  mudança altera a ordem dos sorteios seguintes: com a mesma semente, uma
+  corrida nova não reproduz, ponto a ponto, uma rodada feita antes da v3. A
+  reexecução de um torneio salvo antes da v3 (que reenvia o `setup`) também
+  deixa de reproduzir a corrida gravada. As corridas salvas em si não mudam: o
+  `pit_lane_2d` e a trajetória ficam no arquivo e são reabertos como estavam.
+- **Trecho colado na saída:** durante os 120 m de `exit_merge_distance_m` o
+  carro não consulta a decisão de faixa, então não desvia de um carro mais
+  lento à frente na mesma faixa. É uma simplificação assumida do retorno.
+
 `HeuristicPitStrategy` decide no início de cada volta:
 
 1. **Regra econômica:** para se o custo de continuar no jogo atual até o fim
