@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
     libx11-6 libxext6 libxrender1 libxi6 libxcursor1 libxrandr2 libxinerama1 \
     libxkbcommon-x11-0 libxxf86vm1 libfontconfig1 libasound2 libopenal1 \
     libwayland-client0 \
+    fontconfig fonts-crosextra-carlito fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
