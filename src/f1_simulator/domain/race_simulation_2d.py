@@ -250,6 +250,10 @@ class _TrajectoryStreamer:
         # oscilar no frontend (stutter visual mesmo com velocidade constante); um
         # passo de tempo uniforme reconstroi um movimento suave.
         self._last_t: dict[str, float | None] = {did: None for did in driver_ids}
+        # Maior distancia de corrida ja emitida por carro (campo 1): usada para
+        # impedir que o retrocesso da reconstrucao na entrada dos boxes vaze
+        # para a trajetoria e faca o contador de voltas recuar (ver ``_push``).
+        self._last_distance: dict[str, float | None] = {did: None for did in driver_ids}
         self._done: set[str] = set()
         self._previous: dict[str, tuple[list, str]] = {}
         # Marca de corte por carro: o indice do primeiro ponto ainda nao
@@ -283,6 +287,19 @@ class _TrajectoryStreamer:
         ]
 
     def _push(self, did: str, point: list[float | None]) -> None:
+        # A distancia de corrida (campo 1) e, por contrato, monotonica: a volta
+        # exibida vem dela (``distance_m // lap_length``). Na TRANSICAO pista->
+        # boxes o motor reescreve ``car.distance_m`` a partir da projecao da
+        # entrada, que pode ficar uma fracao de volta ATRAS do ultimo valor
+        # interpolado em pista; emitir esse retrocesso faria o contador de
+        # voltas do playback ao vivo recuar a cada parada. Elevamos o campo ao
+        # ultimo valor emitido, preservando a monotonicidade sem tocar na fisica
+        # (o deslocamento dentro dos boxes e pequeno e o XY vem do campo de pit).
+        last_d = self._last_distance.get(did)
+        if last_d is not None and point[1] is not None and point[1] < last_d:
+            point[1] = last_d
+        else:
+            self._last_distance[did] = point[1]
         self.series[did].append(point)
         self._last_t[did] = point[0]
 
@@ -1538,32 +1555,63 @@ def simulate_2d_race(
     stream_live = on_trajectory_chunk is not None and trajectory_chunk_window_s > 0
     window_state = {"end": trajectory_chunk_window_s, "weather_sent": 0}
 
+    def _attach_reserved(chunk: dict) -> None:
+        """Anexe ao chunk as chaves reservadas (paradas, clima, controle).
+
+        Usada no streaming por janela e no chunk FINAL: sem isso, a ultima
+        janela da corrida (tipicamente a ultima volta) chegaria sem a parada de
+        box, o clima e a bandeira desse trecho -- erros visiveis quando o
+        playback ao vivo alcanca o fim antes do usuario abrir os resultados.
+        """
+
+        # Paradas de box ja ocorridas (nao colide com driver_id): o frontend as
+        # usa para o composto e as paradas corretos na classificacao ao vivo.
+        chunk["__pit_events__"] = list(pit_events)
+        # Estado da pista (agua, temperatura, borracha, umidade) novo desde o
+        # ultimo chunk, para o painel de clima variar ao vivo.
+        sent = window_state["weather_sent"]
+        if len(_live_track_series) > sent:
+            chunk["__track_conditions__"] = [
+                list(point) for point in _live_track_series[sent:]
+            ]
+            window_state["weather_sent"] = len(_live_track_series)
+        # Abandonos ja ocorridos, com o INSTANTE real (``retired_time_s``) e a
+        # causa. Ao vivo o carro so tem trajetoria (sem ``history``), entao sem
+        # isto o frontend nao sabe que ele parou: mantinha-o "em prova",
+        # desenhado e na classificacao, ate o resultado completo chegar. O
+        # instante vem da fisica (nao da volta), para o carro sair da prova no
+        # momento do impacto/pane, nao so ao cruzar a linha.
+        retirements = []
+        for did, car in cars_by_id.items():
+            if not car.retired:
+                continue
+            if did in mechanical_retired:
+                cause = MECHANICAL
+            elif did in fuel_retired:
+                cause = FUEL
+            else:
+                cause = CONTACT
+            retirements.append(
+                {
+                    "driver_id": did,
+                    "time_ms": round((car.retired_time_s or 0.0) * 1000.0, 3),
+                    "cause": cause,
+                }
+            )
+        # Controle de prova acumulado (bandeiras por volta, eventos do feed e
+        # contatos), para os logs e a faixa de bandeira ja aparecerem ao vivo.
+        chunk["__race_control__"] = {
+            "race_control_by_lap": list(control_by_lap),
+            "race_control_events": list(control_events),
+            "contact_events_2d": list(contact_events),
+            "retirements_2d": retirements,
+        }
+
     def _on_sample(sample) -> None:
         if stream_live and sample.time_s > window_state["end"]:
             chunk = trajectory_streamer.take_new()
             if any(chunk.values()):
-                # Paradas de box ja ocorridas acompanham o chunk sob uma chave
-                # reservada (nao colide com driver_id): o frontend as usa para
-                # o composto e as paradas corretos na classificacao ao vivo.
-                # Lista pequena (poucas paradas); enviar o acumulado e barato.
-                chunk["__pit_events__"] = list(pit_events)
-                # Estado da pista (agua, temperatura, borracha, umidade) novo
-                # desde o ultimo chunk, para o painel de clima variar ao vivo.
-                sent = window_state["weather_sent"]
-                if len(_live_track_series) > sent:
-                    chunk["__track_conditions__"] = [
-                        list(point) for point in _live_track_series[sent:]
-                    ]
-                    window_state["weather_sent"] = len(_live_track_series)
-                # Controle de prova acumulado (bandeiras por volta, eventos do
-                # feed e contatos), para os logs e a faixa de bandeira ja
-                # aparecerem ao vivo -- e nao "acenderem" so na troca. Listas
-                # pequenas; o acumulado a cada chunk e barato.
-                chunk["__race_control__"] = {
-                    "race_control_by_lap": list(control_by_lap),
-                    "race_control_events": list(control_events),
-                    "contact_events_2d": list(contact_events),
-                }
+                _attach_reserved(chunk)
                 on_trajectory_chunk(chunk)
             # Avanca a janela ate conter o instante atual (lacunas longas entre
             # retratos nao geram janelas vazias nem chunks repetidos).
@@ -1599,10 +1647,15 @@ def simulate_2d_race(
     )
 
     trajectory_streamer.finish()
-    if on_trajectory_chunk is not None:
+    if stream_live:
+        # Chunk final: fecha a ultima janela com a trajetoria restante E as
+        # chaves reservadas atualizadas (paradas, clima e controle de prova do
+        # ultimo trecho). Enviado mesmo sem trajetoria nova, para a ultima
+        # parada/bandeira/clima nao se perderem quando a corrida cabe inteira na
+        # janela corrente.
         chunk = trajectory_streamer.take_new()
-        if any(chunk.values()):
-            on_trajectory_chunk(chunk)
+        _attach_reserved(chunk)
+        on_trajectory_chunk(chunk)
 
     per_car: dict[str, list[float]] = {}
     outcome: dict[str, tuple[bool, int | None, float | None]] = {}
@@ -1772,8 +1825,6 @@ def simulate_2d_race(
                     if tyre_temperature is not None
                     else {"active": False}
                 ),
-                "race_control_active": race_control is not None,
-                "mechanical_hazard_per_lap": mechanical_hazard_per_lap,
                 "side_contact": {
                     **ASSUMED_CONTACT.as_dict(),
                     "parameter_version": ASSUMED_CONTACT.version,

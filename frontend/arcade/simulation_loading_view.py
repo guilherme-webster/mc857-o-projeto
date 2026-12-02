@@ -26,6 +26,7 @@ from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
 from frontend.arcade.configuration_state import SimulationPlan
 from frontend.arcade.drawing import draw_rounded_panel
 from frontend.arcade.race_launcher import LaunchCancelled, LaunchOutcome, LaunchProgress
+from frontend.arcade.saved_tournaments import session_from_outcome
 from frontend.arcade.theme import (
     BACKGROUND_COLOR,
     ERROR_COLOR,
@@ -264,6 +265,14 @@ class SimulationLoadingView(arcade.View):
                 self._progress = LaunchProgress(
                     f"Não foi possível simular: {payload}"
                 )
+                # Com a visualizacao ao vivo ja aberta, a tela de loading nao
+                # esta visivel: sem isto a TrackView ao vivo ficaria em
+                # "Calculando..." para sempre. Volta a configuracao com o erro.
+                if self._live_view is not None:
+                    self._return_to_form(
+                        f"Não foi possível simular: {payload}", ERROR_COLOR
+                    )
+                    return
             elif kind == "cancelled":
                 self._return_to_form("Simulação cancelada.", SECONDARY_TEXT_COLOR)
                 return
@@ -273,19 +282,31 @@ class SimulationLoadingView(arcade.View):
                 # sem recriar a tela; senao, abre normalmente.
                 if self._live_view is not None:
                     outcome: LaunchOutcome = payload  # type: ignore[assignment]
-                    self._live_view.finish_live(outcome.races[0].race)
+                    # Monta a TournamentSession e injeta na view ao vivo: sem
+                    # ela, o ao vivo perderia as etapas 2+, a pontuacao do
+                    # torneio, os avisos de grid e a volta inicial da sessao
+                    # (viraria sempre uma corrida avulsa). Se a sessao nao puder
+                    # ser montada, ainda entrega o resultado da 1a etapa.
+                    tournament = None
+                    try:
+                        tournament = session_from_outcome(outcome)
+                    except (KeyError, TypeError, ValueError):
+                        tournament = None
+                    self._live_view.finish_live(
+                        outcome.races[0].race, tournament, 1
+                    )
                 else:
                     self._on_done(payload)  # type: ignore[arg-type]
                 return
 
     def _handle_trajectory(self, chunk: Mapping[str, Any]) -> None:
-        """Abra a visualizacao ao vivo no primeiro chunk; estenda nos seguintes.
+        """Acumule as fatias; a view ao vivo so abre quando o usuario clica.
 
-        ``on_live_start`` recebe os metadados da pista (``meta``, emitido antes
-        do primeiro chunk) e a primeira fatia, e devolve a view ao vivo. Se, por
-        ordem inesperada, o chunk chegar antes do ``meta``, ele e descartado:
-        o proximo chunk abrira a view (a trajetoria e cumulativa no backend, mas
-        o streaming so perde a animacao dos primeiros 30s, nao o resultado).
+        Enquanto ``_live_view`` e ``None``, cada chunk vai para ``_live_chunks``
+        (reproduzidos de uma vez em ``_open_live_view``). Depois de a view
+        abrir, os chunks vao direto para ela. Chunks acumulados antes do ``meta``
+        nao se perdem: ``_open_live_view`` so e habilitado quando o ``meta`` ja
+        chegou, e ai reproduz tudo o que estava na fila.
         """
 
         if self._on_live_start is None or not chunk:
