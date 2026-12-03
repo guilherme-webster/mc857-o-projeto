@@ -20,7 +20,7 @@ do incidente ja aparecem sob a nova bandeira.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 STATUS_LABELS = {
     "GREEN": "BANDEIRA VERDE",
@@ -91,23 +91,58 @@ class RaceControlFeed:
             self._by_lap[lap] = TrackStatus(status, bool(item.get("restart_lap")))
 
         self._entries: list[FeedEntry] = []
+        # Quem ja tem linha propria no instante do abandono: a linha generica
+        # do incidente ("Quebra: X") so sairia depois, repetindo a informacao.
+        reported = {
+            str(item["driver_id"])
+            for item in _sequence(race.get("retirement_log"))
+        }
+        for event in _sequence(race.get("contact_events_2d")):
+            reported.update(map(str, event.get("retired_driver_ids") or ()))
         for event in _sequence(race.get("race_control_events")):
             entry = self._describe(event)
-            if entry is not None:
-                self._entries.append(entry)
+            if event.get("type") == "incident_response":
+                cause = event.get("cause")
+                drivers = (
+                    _sequence(cause.get("driver_ids"))
+                    if isinstance(cause, Mapping)
+                    else ()
+                )
+                if drivers and reported.intersection(map(str, drivers)):
+                    continue
+            # Registros antigos nao tem instante: seguem revelados por volta.
+            if event.get("time_ms") is not None:
+                entry = replace(entry, time_ms=float(event["time_ms"]))
+            self._entries.append(entry)
         descriptions = {"touch": "Toque leve", "damage": "Contato com dano",
                         "retirement": "Abandono por impacto"}
         for event in _sequence(race.get("contact_events_2d")):
             label = descriptions.get(event.get("kind"), "Contato")
             drivers = " x ".join(self._names.get(did, did) for did in event["driver_ids"])
-            self._entries.append(FeedEntry(int(event["lap"]), f"{label}: {drivers}", None,
+            text = f"{label}: {drivers}"
+            out = event.get("retired_driver_ids")
+            if out:
+                gone = ", ".join(self._names.get(did, did) for did in out)
+                text += f" | saiu {gone}"
+            if event.get("closing_speed_ms") is not None:
+                text += f" ({float(event['closing_speed_ms']) * 3.6:.0f} km/h)"
+            self._entries.append(FeedEntry(int(event["lap"]), text, None,
                                            float(event["time_ms"])))
+        for item in _sequence(race.get("retirement_log")):
+            self._entries.append(
+                FeedEntry(
+                    int(item["lap"]),
+                    self._retirement_text(item),
+                    None,
+                    float(item["time_ms"]),
+                )
+            )
         for event in _sequence(race.get("pit_stop_events")):
             if event.get("type") == "entry":
                 did = str(event.get("driver_id", ""))
                 driver_name = self._names.get(did, did)
                 compound = str(event.get("compound", ""))
-                reason = str(event.get("reason", "Troca de pneus"))
+                reason = _short_reason(str(event.get("reason", "Troca de pneus")))
                 target_str = f" -> {compound}" if compound else ""
                 text = f"Box: {driver_name}{target_str} ({reason})"
                 time_ms = (
@@ -117,7 +152,16 @@ class RaceControlFeed:
                 )
                 lap = int(event.get("lap") or 1)
                 self._entries.append(FeedEntry(lap, text, "PIT", time_ms))
-        self._entries.sort(key=lambda e: (e.lap, e.time_ms if e.time_ms is not None else float("inf")))
+        # Com instante em todas, a ordem e cronologica (a volta de um
+        # retardatario e menor que a do lider e o jogaria para tras na lista).
+        if all(e.time_ms is not None for e in self._entries):
+            self._entries.sort(key=lambda e: e.time_ms)
+        else:
+            self._entries.sort(
+                key=lambda e: (
+                    e.lap, e.time_ms if e.time_ms is not None else float("inf")
+                )
+            )
 
     def status_on_lap(self, lap: int) -> TrackStatus | None:
         """Estado a destacar na faixa da volta, ou ``None`` em pista normal.
@@ -142,6 +186,27 @@ class RaceControlFeed:
         return [entry for entry in self._entries
                 if ((entry.time_ms <= t_ms if t_ms is not None else False)
                     if entry.time_ms is not None else entry.lap <= laps_completed)]
+
+    def _retirement_text(self, item: Mapping[str, object]) -> str:
+        """Resuma um abandono sem toque: quem, por que e onde.
+
+        Os numeros do sorteio ficam so em ``retirement_log``, para a linha
+        caber na tela.
+        """
+
+        did = str(item["driver_id"])
+        name = self._names.get(did, did)
+        where = (
+            f"{float(item['lap_fraction']):.0%} da volta, "
+            f"{float(item['speed_kmh']):.0f} km/h"
+        )
+        if item["kind"] == "fuel":
+            return f"{name} sem combustivel ({where})"
+        if item["kind"] == "mechanical":
+            return f"{name} quebrou: pane aleatoria ({where})"
+        return (
+            f"{name} rodou na chuva, pneu {item['compound']} ({where})"
+        )
 
     def _describe(self, event: object) -> FeedEntry | None:
         if not isinstance(event, Mapping):
@@ -190,6 +255,12 @@ class RaceControlFeed:
         if kind == "mechanical":
             return f"Quebra: {', '.join(drivers)}"
         return f"Incidente ({kind}): {', '.join(drivers)}"
+
+
+def _short_reason(reason: str) -> str:
+    """Tire do motivo da parada o prefixo e o detalhe final entre parenteses."""
+
+    return reason.removeprefix("Estratégia: ").split(" (")[0]
 
 
 def _sequence(value: object) -> Sequence:

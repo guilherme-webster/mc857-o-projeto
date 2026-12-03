@@ -201,7 +201,7 @@ _STANDING_COLUMNS = {
     "name": ("PILOTO", 32, "left"),
     "time": ("INTERVALO", 262, "right"),
     "tyre": ("PN", 280, "center"),
-    "age": ("VOL", 318, "right"),
+    "lap": ("VOL", 318, "right"),
     "stops": ("PAR", 350, "right"),
     "delta": ("+/-", 392, "right"),
     "fuel": ("COMB (kg)", 472, "right"),
@@ -1595,6 +1595,7 @@ class TrackView(arcade.View):
                 self._race["contact_events_2d"] = race_control.get(
                     "contact_events_2d", []
                 )
+                self._race["retirement_log"] = race_control.get("retirement_log", [])
             if pit_events is not None:
                 # As entradas "Box: ..." do feed vem de ``pit_stop_events``.
                 self._race["pit_stop_events"] = list(pit_events)
@@ -2824,8 +2825,8 @@ class TrackView(arcade.View):
     def _draw_standings(self, height: int) -> None:
         """Classificacao ao vivo com pneu, paradas, posicoes ganhas e combustivel.
 
-        O composto e a idade sao os do ultimo retrato do carro; "BOX" marca a
-        volta que termina com parada; quem abandonou mostra a causa. O
+        O composto e o do ultimo retrato do carro e "VOL" e a volta do piloto
+        (nao zera nos boxes); "BOX" marca a volta que termina com parada; quem abandonou mostra a causa. O
         combustivel e interpolado dentro da volta, e "L&C" marca a volta feita
         em lift-and-coast.
         """
@@ -2963,12 +2964,11 @@ class TrackView(arcade.View):
 
         tyre = row.tyre
         letter, tyre_color = ("", car_color)
-        age_text = stops_text = ""
+        stops_text = ""
         if tyre is not None and not row.retired:
             letter, tyre_color = _COMPOUND_STYLE.get(
                 tyre.compound, ("?", _HEADER_COLOR)
             )
-            age_text = "" if tyre.age_laps is None else str(tyre.age_laps)
             stops_text = str(tyre.stops)
 
         if row.retired:
@@ -3001,7 +3001,7 @@ class TrackView(arcade.View):
             "name": (name_text, car_color),
             "time": (time_text, car_color),
             "tyre": (letter, tyre_color),
-            "age": (age_text, car_color),
+            "lap": (str(row.lap), car_color),
             "stops": (stops_text, car_color),
             "delta": delta,
             "fuel": (fuel_text, car_color),

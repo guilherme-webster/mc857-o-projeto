@@ -301,7 +301,11 @@ class CarTimeline:
             a, b = self.trajectory[index - 1], self.trajectory[index]
             f = (distance - a[1]) / (b[1] - a[1]) if b[1] > a[1] else 0.0
             return a[0] + f * (b[0] - a[0])
-        if laps > len(times):
+        # Quem abandona anda parte de uma volta alem da ultima completada. Esse
+        # trecho esta na trajetoria (lida abaixo); sem isto o carro ficava sem
+        # intervalo na volta do abandono, antecipando que ia sair.
+        partial_lap = self.retired and self.trajectory and self.lap_length_m
+        if laps > len(times) and not partial_lap:
             return None
         if laps == len(times):
             return times[-1]
@@ -856,6 +860,13 @@ class RacePlayback:
                 reach_time = car.time_at_laps(leader_laps)
                 if reach_time is not None and leader_time is not None:
                     gap_ms = reach_time - leader_time
+                elif car.retired:
+                    # Vai abandonar antes de chegar ao ponto do lider: mede no
+                    # ponto onde o carro esta agora (ha quanto tempo o lider
+                    # passou ali), sem antecipar o abandono com um "-".
+                    passed = running[0][0].time_at_laps(laps)
+                    if passed is not None:
+                        gap_ms = t_ms - passed
             position = len(rows) + 1
             rows.append(
                 StandingRow(
@@ -1175,8 +1186,9 @@ def track_condition_label(race: Mapping, lap: int, t_ms: float | None = None) ->
         rubber = row.get("rubber")
         humidity = row.get("humidity_pct")
     parts = []
-    if isinstance(water, (int, float)) and water > 0:
-        parts.append(f"agua {round(water * 100)}%")
+    if isinstance(water, (int, float)):
+        # Pista seca aparece como 0%, em vez de a agua sumir do painel.
+        parts.append(f"agua {round(max(0.0, water) * 100)}%")
     if isinstance(temp, (int, float)):
         parts.append(f"pista {temp:.0f} °C")
     if isinstance(humidity, (int, float)):

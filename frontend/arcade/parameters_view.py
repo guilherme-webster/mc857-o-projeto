@@ -779,6 +779,9 @@ class ParametersView(UIView):
             partial_race["contact_events_2d"] = first_race_control.get(
                 "contact_events_2d", []
             )
+            partial_race["retirement_log"] = first_race_control.get(
+                "retirement_log", []
+            )
         pit_lane_2d = meta.get("pit_lane_2d")
         if pit_lane_2d:
             partial_race["pit_lane_2d"] = pit_lane_2d
