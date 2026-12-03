@@ -81,7 +81,13 @@ from f1_simulator.domain.track_space import (
     ASSUMED_LANE_CHANGE_MIN_MS,
     ASSUMED_LANE_CHANGE_MS,
     ASSUMED_LANE_CHANGE_SPEED_RATIO,
+    ASSUMED_LINE_AMPLITUDE,
+    ASSUMED_LINE_WAVELENGTH_M,
+    ASSUMED_LINE_WAVELENGTH_SPREAD_M,
     ASSUMED_PASS_ABORT_GAP_M,
+    ASSUMED_START_STRAIGHT_M,
+    ASSUMED_START_STRAIGHT_SPREAD_M,
+    DRIVER_LINES_VERSION,
     LANE_CHANGE_VERSION,
     PASS_OPPORTUNITY_VERSION,
     CarSpaceState,
@@ -1777,6 +1783,7 @@ def simulate_2d_race(
         on_lap_complete=on_lap_complete,
         neutralized_lap=_neutralized_lap if race_control is not None else None,
         standing_start=standing_start,
+        driver_lines=True,
         pit_lane=pit_lane,
         pit_parameters=pit_parameters,
         on_pit_event=_pit_event,
@@ -1924,7 +1931,7 @@ def simulate_2d_race(
             {
                 "kind": "engine_2d",
                 "origin": "assumed",
-                "parameter_version": "motor-2d-v8",
+                "parameter_version": "motor-2d-v9",
                 "rationale": (
                     "ADR 0011: motor 2D de posicao continua. Velocidade, "
                     "ultrapassagem e colisao emergem da fisica espacial; "
@@ -1992,6 +1999,15 @@ def simulate_2d_race(
                     "speed_ratio": ASSUMED_LANE_CHANGE_SPEED_RATIO,
                     "min_ms": ASSUMED_LANE_CHANGE_MIN_MS,
                     "max_ms": ASSUMED_LANE_CHANGE_MS,
+                },
+                "driver_lines": {
+                    "origin": "assumed",
+                    "parameter_version": DRIVER_LINES_VERSION,
+                    "start_straight_m": ASSUMED_START_STRAIGHT_M,
+                    "start_straight_spread_m": ASSUMED_START_STRAIGHT_SPREAD_M,
+                    "amplitude_of_usable": ASSUMED_LINE_AMPLITUDE,
+                    "wavelength_m": ASSUMED_LINE_WAVELENGTH_M,
+                    "wavelength_spread_m": ASSUMED_LINE_WAVELENGTH_SPREAD_M,
                 },
                 "side_contact": {
                     **ASSUMED_CONTACT.as_dict(),

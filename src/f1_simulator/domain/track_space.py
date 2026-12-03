@@ -100,6 +100,7 @@ ASSUMED_START_STRAIGHT_SPREAD_M = 200.0
 #: Em pista livre cada piloto oscila em torno do centro em vez de andar todos
 #: sobre a mesma linha: amplitude (fracao da meia largura util) e comprimento de
 #: onda (m, minimo e variacao). Hipoteses de apresentacao, nao calibradas.
+DRIVER_LINES_VERSION = "driver-lines-assumed-v1"
 ASSUMED_LINE_AMPLITUDE = 0.35
 ASSUMED_LINE_WAVELENGTH_M = 600.0
 ASSUMED_LINE_WAVELENGTH_SPREAD_M = 700.0
@@ -710,6 +711,7 @@ def integrate_field(
     on_lap_complete=None,
     neutralized_lap=None,
     standing_start: bool = False,
+    driver_lines: bool = False,
     pit_lane: PitLanePath | None = None,
     pit_parameters: PitLaneParameters = PitLaneParameters(),
     on_pit_event=None,
@@ -903,7 +905,8 @@ def integrate_field(
                     usable,
                     aggression_by_id.get(car.driver_id, 1.0),
                     lap_length,
-                    _preferred_line_m(car.driver_id, car.distance_m, usable),
+                    _preferred_line_m(car.driver_id, car.distance_m, usable)
+                    if driver_lines else 0.0,
                 )
             # (2) move a lateral em direcao ao alvo, limitada pela velocidade
             # lateral, proporcional a velocidade atual do carro.
