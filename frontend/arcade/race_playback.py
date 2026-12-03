@@ -132,6 +132,12 @@ class CarTimeline:
     trajectory: tuple[Sequence, ...] = ()
     lap_length_m: float | None = None
     pit_events: tuple[Mapping, ...] = ()
+    #: Modo AO VIVO: o carro so tem trajetoria, sem tempos de volta nem history.
+    #: Progresso, pneu e intervalo saem da trajetoria. ``False`` no resultado
+    #: completo, onde ``lap_end_times_ms`` vazio significa abandono na volta 0
+    #: (e NAO modo ao vivo) -- distingui-los evita tratar esse abandono como um
+    #: carro ao vivo, o que lhe daria intervalo e tiraria o teto de ``laps_at``.
+    live: bool = False
 
     def spatial_at(self, t_ms: float) -> SpatialPosition | None:
         """Leia os pontos HTTP 2D de 4, 5 ou 7 campos, sem reconstruir a física.
@@ -249,12 +255,13 @@ class CarTimeline:
         spatial = self.spatial_at(t_ms)
         if spatial is not None and self.lap_length_m:
             progress = spatial.distance_m / self.lap_length_m
-            # Com tempos de volta (resultado completo), o progresso nao passa das
-            # voltas registradas (mais a fracao do abandono): evita extrapolar
-            # alem da chegada por arredondamento. No modo AO VIVO nao ha tempos
-            # de volta ainda, entao o teto seria zero e travaria a volta em 1;
-            # ali o progresso vem direto da distancia percorrida.
-            if times:
+            # Resultado completo: o progresso nao passa das voltas registradas
+            # (mais a fracao do abandono), evitando extrapolar alem da chegada
+            # por arredondamento. Isso vale inclusive para quem abandona na
+            # volta 0 (``times`` vazio, mas ``live`` False): ali o teto e a
+            # propria volta do abandono. So no modo AO VIVO o teto fica solto,
+            # porque nao ha tempos de volta e o progresso vem da distancia.
+            if not self.live:
                 progress = min(float(len(times) + int(self.retired)), progress)
             return max(0.0, progress)
         if not times or t_ms <= 0.0:
@@ -275,18 +282,30 @@ class CarTimeline:
         # No modo AO VIVO nao ha tempos de volta: o instante de atingir ``laps``
         # voltas e lido direto da trajetoria (distancia -> tempo). Isso precisa
         # vir ANTES das guardas que dependem de ``times`` (sem elas, ``len==0``
-        # faria qualquer progresso virar ``None`` e zerar os intervalos).
-        if not times and self.trajectory and self.lap_length_m:
+        # faria qualquer progresso virar ``None`` e zerar os intervalos). So o
+        # modo ao vivo entra aqui: um abandono na volta 0 no resultado completo
+        # (``times`` vazio, ``live`` False) continua sem intervalo, como antes.
+        if self.live and self.trajectory and self.lap_length_m:
             distance = laps * self.lap_length_m
             index = bisect_left(self.trajectory, distance, key=lambda p: p[1])
             if index == 0:
                 return self.trajectory[0][0]
             if index == len(self.trajectory):
+                # Na chegada, a distancia final da trajetoria pode ficar uma
+                # fracao de metro abaixo de ``voltas * volta`` (arredondamento):
+                # vale o ultimo ponto, senao todos os intervalos virariam "-".
+                last = self.trajectory[-1]
+                if distance - last[1] <= _ARRIVAL_TOLERANCE_M:
+                    return last[0]
                 return None
             a, b = self.trajectory[index - 1], self.trajectory[index]
             f = (distance - a[1]) / (b[1] - a[1]) if b[1] > a[1] else 0.0
             return a[0] + f * (b[0] - a[0])
-        if laps > len(times):
+        # Quem abandona anda parte de uma volta alem da ultima completada. Esse
+        # trecho esta na trajetoria (lida abaixo); sem isto o carro ficava sem
+        # intervalo na volta do abandono, antecipando que ia sair.
+        partial_lap = self.retired and self.trajectory and self.lap_length_m
+        if laps > len(times) and not partial_lap:
             return None
         if laps == len(times):
             return times[-1]
@@ -315,6 +334,23 @@ class CarTimeline:
 
         if not self.tyre_states:
             return None
+        if self.live:
+            # Modo AO VIVO: so ha o pneu de largada e as paradas; a idade do
+            # jogo e contada pelas voltas completas desde a ultima troca (ou
+            # desde a largada), lidas da trajetoria. Sem isso a coluna VOL
+            # ficaria parada em 0 ate o resultado completo.
+            laps_done = floor(self.laps_at(t_ms))
+            services = [
+                event
+                for event in self.pit_events
+                if event["type"] == "service_completed" and event["time_ms"] <= t_ms
+            ]
+            if services:
+                event = services[-1]
+                age = laps_done - floor(self.laps_at(event["time_ms"]))
+                return TyreState(event["compound"], max(0, age), event["stops_made"])
+            start = self.tyre_states[0]
+            return replace(start, age_laps=(start.age_laps or 0) + laps_done)
         completed = min(floor(self.laps_at(t_ms)), len(self.tyre_states) - 1)
         boundary = self.lap_end_times_ms[completed - 1] if completed else 0.0
         changes = [
@@ -435,8 +471,9 @@ class RacePlayback:
     sem ``history`` (``live=True``) a partir so da trajetoria ja calculada, ele
     toca o que chegou; ``extend_live`` anexa novas fatias conforme o backend as
     produz e ``live_edge_ms`` marca a borda do que foi calculado (a view para o
-    relogio ali). Quando a corrida termina, ``fill_history`` substitui os dados
-    parciais pelo resultado completo NO MESMO objeto, para a view (que guarda a
+    relogio ali). Quando a corrida termina, ``build_full_cars`` monta as linhas
+    do tempo completas (``history``) reusando a trajetoria viva, e
+    ``apply_full_cars`` as troca NO MESMO objeto, para a view (que guarda a
     referencia) ganhar classificacao, pneu e combustivel sem ser recriada.
     """
 
@@ -456,7 +493,7 @@ class RacePlayback:
         Com ``live``, nao exige ``history``: cada carro nasce so com a
         trajetoria ja calculada (sem tempos de volta, pneu ou combustivel por
         volta), e os paineis que dependem do ``history`` ficam vazios ate o
-        resultado completo chegar por ``fill_history``.
+        resultado completo chegar por ``build_full_cars``/``apply_full_cars``.
         """
 
         trajectories = race.get("trajectories_2d") or {}
@@ -485,6 +522,7 @@ class RacePlayback:
                         else ()
                     ),
                     grid_position=grid[driver_id][0] if driver_id in grid else None,
+                    live=True,
                 )
                 for driver_id in trajectories
                 if driver_id not in self._RESERVED_KEYS
@@ -578,7 +616,7 @@ class RacePlayback:
                 continue
             car = by_id.get(driver_id)
             if car is None:
-                car = CarTimeline(driver_id, driver_id, (), False)
+                car = CarTimeline(driver_id, driver_id, (), False, live=True)
             by_id[driver_id] = replace(car, trajectory=car.trajectory + tuple(points))
         # Paradas acumuladas (lista completa a cada chunk): substitui a de cada
         # carro afetado, sem depender de ter chegado ponto de trajetoria dele.
@@ -586,38 +624,37 @@ class RacePlayback:
             car = by_id.get(driver_id)
             if car is not None:
                 by_id[driver_id] = replace(car, pit_events=events)
+        # Abandonos acumulados (``retirements_2d`` no controle de prova): marca o
+        # carro como retirado JA no modo ao vivo, com a causa. Sem isto, o carro
+        # ficava "em prova" (desenhado e na classificacao) ate o resultado
+        # completo chegar. ``is_retired_at`` usa ``finish_time_ms`` (o ultimo
+        # ponto da trajetoria, que o motor fecha no instante do abandono), entao
+        # o carro sai da prova no momento real, nao so ao cruzar a linha.
+        race_control = chunk.get(self._RACE_CONTROL_KEY) or {}
+        for item in race_control.get("retirements_2d", ()):
+            driver_id = str(item["driver_id"])
+            car = by_id.get(driver_id)
+            if car is not None and not car.retired:
+                by_id[driver_id] = replace(
+                    car, retired=True, retirement_cause=item.get("cause")
+                )
         self._cars = tuple(by_id.values())
         self._by_id = by_id
         self.duration_ms = max(
             (car.finish_time_ms for car in self._cars), default=0.0
         )
 
-    def fill_history(self, race: Mapping[str, object]) -> None:
-        """Troque os dados parciais pelo resultado completo, no mesmo objeto.
-
-        Chamado quando a corrida termina: remonta as linhas do tempo com o
-        ``history`` (classificacao, pneu, combustivel) e a trajetoria completa,
-        encerrando o modo ao vivo. A view que guarda este ``RacePlayback`` passa
-        a ver a corrida fechada sem ser recriada.
-        """
-
-        self._load(race, live=False)
-        self._live = False
-
     def build_full_cars(
         self,
         race: Mapping[str, object],
-        on_snapshot: "Callable[[], None] | None" = None,
     ) -> tuple[CarTimeline, ...]:
         """Monte as linhas do tempo COMPLETAS (history) reusando a trajetoria viva.
 
-        Pensado para rodar numa thread na transicao ao vivo -> completo: o custo
-        esta no ``_build_timelines`` do ``history``, nao em reprocessar a
-        trajetoria -- esta ja foi acumulada ao vivo em ``self._by_id`` e e
+        O custo esta no ``_build_timelines`` do ``history``, nao em reprocessar
+        a trajetoria -- esta ja foi acumulada ao vivo em ``self._by_id`` e e
         reaproveitada por ``driver_id``, evitando reler o ``trajectories_2d``
-        inteiro. ``on_snapshot`` e chamado por volta do history; a thread o usa
-        para ceder o GIL (``time.sleep(0)``) e nao congelar o laco do Arcade.
-        Nao muta o playback; devolve a tupla pronta para ``apply_full_cars``.
+        inteiro. Nao muta o playback; devolve a tupla pronta para
+        ``apply_full_cars``.
         """
 
         space = race.get("track_space_2d") or {}
@@ -630,7 +667,6 @@ class RacePlayback:
             zero_lap_retirement_ids=frozenset(
                 car.driver_id for car in self._cars if car.trajectory
             ),
-            on_snapshot=on_snapshot,
         )
         lap_length_m = space.get("lap_length_m")
         return tuple(
@@ -812,7 +848,10 @@ class RacePlayback:
 
         rows: list[StandingRow] = []
         leader_time: float | None = None
-        leader_laps = running[0][1] if running else 0.0
+        # O intervalo e medido no ponto do lider, limitado a linha de chegada:
+        # ao vivo, a trajetoria pode passar um pouco da distancia total, e um
+        # alvo alem da chegada deixaria sem tempo quem parou exatamente nela.
+        leader_laps = min(running[0][1], float(self.total_laps)) if running else 0.0
         if running:
             leader_time = running[0][0].time_at_laps(leader_laps)
         for car, laps in running:
@@ -821,6 +860,13 @@ class RacePlayback:
                 reach_time = car.time_at_laps(leader_laps)
                 if reach_time is not None and leader_time is not None:
                     gap_ms = reach_time - leader_time
+                elif car.retired:
+                    # Vai abandonar antes de chegar ao ponto do lider: mede no
+                    # ponto onde o carro esta agora (ha quanto tempo o lider
+                    # passou ali), sem antecipar o abandono com um "-".
+                    passed = running[0][0].time_at_laps(laps)
+                    if passed is not None:
+                        gap_ms = t_ms - passed
             position = len(rows) + 1
             rows.append(
                 StandingRow(
@@ -858,6 +904,12 @@ class RacePlayback:
                 )
             )
         return rows
+
+
+#: Folga (m) para considerar que a trajetoria ao vivo atingiu a distancia
+#: pedida em ``time_at_laps``: cobre o arredondamento da distancia final na
+#: chegada, muito menor que um carro, sem aceitar quem ainda esta na pista.
+_ARRIVAL_TOLERANCE_M = 1.0
 
 
 def _starting_grid(value: object) -> dict[str, tuple[int, str, float | None]]:
@@ -982,7 +1034,6 @@ def _build_timelines(
     refuel_levels: Mapping[tuple[str, int], float] | None = None,
     *,
     zero_lap_retirement_ids: frozenset[str] = frozenset(),
-    on_snapshot: "Callable[[], None] | None" = None,
 ) -> tuple[CarTimeline, ...]:
     """Monte as linhas do tempo validando o contrato do ``history``.
 
@@ -1061,12 +1112,6 @@ def _build_timelines(
             statuses[driver_id] = str(car.get("status", ""))
             cause = car.get("retirement_cause")
             causes[driver_id] = str(cause) if cause is not None else None
-        # Gancho por volta do history: a montagem na transicao ao vivo -> completo
-        # usa isso para CEDER o GIL periodicamente (``time.sleep(0)``), deixando
-        # o laco do Arcade desenhar um frame entre os blocos. Sem ele, a montagem
-        # (CPU pura) segura o GIL e congela a tela por um instante.
-        if on_snapshot is not None:
-            on_snapshot()
 
     timelines = []
     for driver_id in order:
@@ -1141,8 +1186,9 @@ def track_condition_label(race: Mapping, lap: int, t_ms: float | None = None) ->
         rubber = row.get("rubber")
         humidity = row.get("humidity_pct")
     parts = []
-    if isinstance(water, (int, float)) and water > 0:
-        parts.append(f"agua {round(water * 100)}%")
+    if isinstance(water, (int, float)):
+        # Pista seca aparece como 0%, em vez de a agua sumir do painel.
+        parts.append(f"agua {round(max(0.0, water) * 100)}%")
     if isinstance(temp, (int, float)):
         parts.append(f"pista {temp:.0f} °C")
     if isinstance(humidity, (int, float)):

@@ -305,6 +305,14 @@ class SimulationLoadingView(arcade.View):
                 self._progress = LaunchProgress(
                     f"Não foi possível simular: {payload}"
                 )
+                # Com a visualizacao ao vivo ja aberta, a tela de loading nao
+                # esta visivel: sem isto a TrackView ao vivo ficaria em
+                # "Calculando..." para sempre. Volta a configuracao com o erro.
+                if self._live_view is not None:
+                    self._return_to_form(
+                        f"Não foi possível simular: {payload}", ERROR_COLOR
+                    )
+                    return
             elif kind == "cancelled":
                 self._return_to_form("Simulação cancelada.", SECONDARY_TEXT_COLOR)
                 return

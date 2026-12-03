@@ -78,7 +78,17 @@ from f1_simulator.domain.track_geometry import TrackGeometry
 from f1_simulator.domain.track_space import (
     ASSUMED_CAR_LENGTH_M,
     ASSUMED_CAR_WIDTH_M,
+    ASSUMED_LANE_CHANGE_MIN_MS,
+    ASSUMED_LANE_CHANGE_MS,
+    ASSUMED_LANE_CHANGE_SPEED_RATIO,
+    ASSUMED_LINE_AMPLITUDE,
+    ASSUMED_LINE_WAVELENGTH_M,
+    ASSUMED_LINE_WAVELENGTH_SPREAD_M,
     ASSUMED_PASS_ABORT_GAP_M,
+    ASSUMED_START_STRAIGHT_M,
+    ASSUMED_START_STRAIGHT_SPREAD_M,
+    DRIVER_LINES_VERSION,
+    LANE_CHANGE_VERSION,
     PASS_OPPORTUNITY_VERSION,
     CarSpaceState,
     FieldSample,
@@ -127,6 +137,15 @@ FUEL = "FUEL"
 #: amostra e pequena (15-25 abandonos).
 ASSUMED_WEATHER_CRASH_BASE_PER_LAP = 0.00045
 WEATHER_CRASH_PARAMETER_VERSION = "assumed-weather-crash-v2"
+
+#: Regra do instante do abandono mecanico e por chuva (ADR 0017). O sorteio
+#: continua por volta, no cruzamento da linha da volta ``n``, com o mesmo
+#: rotulo e o mesmo risco. Se ``u < risco``, a falha e AGENDADA para a volta
+#: ``n + 1`` na fracao ``u / risco``. Condicionada a ``u < risco``, essa fracao
+#: e uniforme em [0, 1), entao o ponto sai sem sorteio extra: a sequencia da
+#: semente so muda depois do primeiro abandono. O carro para no ponto (como na
+#: pane seca), com ``retired_time_s`` interpolado no passo. Heuristica.
+RETIREMENT_POINT_VERSION = "retirement-point-v1"
 
 #: Espacamento longitudinal (m) entre posicoes de largada no grid 2D. Cada
 #: carro fica numa posicao longitudinal distinta (fila escalonada, nao 2x2),
@@ -250,6 +269,10 @@ class _TrajectoryStreamer:
         # oscilar no frontend (stutter visual mesmo com velocidade constante); um
         # passo de tempo uniforme reconstroi um movimento suave.
         self._last_t: dict[str, float | None] = {did: None for did in driver_ids}
+        # Maior distancia de corrida ja emitida por carro (campo 1): usada para
+        # impedir que o retrocesso da reconstrucao na entrada dos boxes vaze
+        # para a trajetoria e faca o contador de voltas recuar (ver ``_push``).
+        self._last_distance: dict[str, float | None] = {did: None for did in driver_ids}
         self._done: set[str] = set()
         self._previous: dict[str, tuple[list, str]] = {}
         # Marca de corte por carro: o indice do primeiro ponto ainda nao
@@ -283,6 +306,19 @@ class _TrajectoryStreamer:
         ]
 
     def _push(self, did: str, point: list[float | None]) -> None:
+        # A distancia de corrida (campo 1) e, por contrato, monotonica: a volta
+        # exibida vem dela (``distance_m // lap_length``). Na TRANSICAO pista->
+        # boxes o motor reescreve ``car.distance_m`` a partir da projecao da
+        # entrada, que pode ficar uma fracao de volta ATRAS do ultimo valor
+        # interpolado em pista; emitir esse retrocesso faria o contador de
+        # voltas do playback ao vivo recuar a cada parada. Elevamos o campo ao
+        # ultimo valor emitido, preservando a monotonicidade sem tocar na fisica
+        # (o deslocamento dentro dos boxes e pequeno e o XY vem do campo de pit).
+        last_d = self._last_distance.get(did)
+        if last_d is not None and point[1] is not None and point[1] < last_d:
+            point[1] = last_d
+        else:
+            self._last_distance[did] = point[1]
         self.series[did].append(point)
         self._last_t[did] = point[0]
 
@@ -887,7 +923,9 @@ def simulate_2d_race(
         factor = window_grip_factor(tyre_by_id[did].compound, temp_c, tyre_temperature)
         fitted = fitted_at_m[did]
         if fitted is not None:
-            factor *= warmup_grip_factor(car.distance_m - fitted, temp_c, tyre_temperature)
+            factor *= warmup_grip_factor(
+                car.distance_m - fitted, temp_c, tyre_temperature
+            )
         return factor
 
     def _hot_wear_factor(did: str, lap_number: int) -> float:
@@ -1065,7 +1103,9 @@ def simulate_2d_race(
         if temperature_grip != 1.0:
             before = grip_laps[did].delta_ms(grip_factor) if grip_factor != 1.0 else 0.0
             grip_factor *= temperature_grip
-            tyre_temperature_ms = max(0.0, grip_laps[did].delta_ms(grip_factor) - before)
+            tyre_temperature_ms = max(
+                0.0, grip_laps[did].delta_ms(grip_factor) - before
+            )
             tyre_ms += tyre_temperature_ms
         # Sob SC/VSC/vermelha o pelotao segue um ritmo imposto: o desvio do
         # piloto nao se manifesta, e somar ruido ali o deixaria ultrapassar o
@@ -1100,11 +1140,37 @@ def simulate_2d_race(
     mechanical_retired: dict[str, int] = {}
     fuel_retired: dict[str, int] = {}
     weather_retired: dict[str, int] = {}
+    # Falhas agendadas (ADR 0017): ``driver_id -> (distancia de corrida em m do
+    # ponto da falha, causa MECHANICAL ou "weather")``. Preenchidas pelo sorteio
+    # por volta em ``on_lap_complete`` e executadas em ``_on_motion`` quando o
+    # carro alcanca o ponto fora da pit lane.
+    scheduled_failures: dict[str, tuple[float, str, dict]] = {}
+    # Diagnostico de cada abandono sem toque (quebra, chuva, pane seca): onde,
+    # a que velocidade e quais numeros decidiram. So relato; nao entra em regra.
+    retirement_log: list[dict] = []
+
+    def _log_retirement(car: CarSpaceState, kind: str, speed_ms: float, why: dict) -> None:
+        """Registre o ponto do abandono de ``car`` e os numeros que o causaram."""
+
+        laps = car.distance_m / lap_length_m
+        retirement_log.append(
+            {
+                "driver_id": car.driver_id,
+                "kind": kind,
+                "time_ms": round((car.retired_time_s or 0.0) * 1000.0, 3),
+                "lap": max(1, int(laps) + 1),
+                "lap_fraction": round(max(0.0, laps) % 1.0, 4),
+                "speed_kmh": round(speed_ms * 3.6, 1),
+                **why,
+            }
+        )
 
     # Timestamp do ultimo avanco do clima (live_track): garante que o estado da
     # pista avanca uma unica vez por tick, independente de quantos carros
     # disparam _on_motion no mesmo passo.
     _last_weather_time_s = -1.0
+    # Instante (s) do ultimo movimento integrado; carimba os eventos de controle.
+    clock_s = 0.0
     # Distancia (m) percorrida na pista por todos os carros desde o ultimo
     # avanco do clima: deposita a borracha no proximo avanco (issue #119). O
     # atraso de um tick (dt_s) e desprezivel diante da escala da borracha.
@@ -1126,7 +1192,12 @@ def simulate_2d_race(
         control_state, lap_events = step(
             control_state, incidents, rng, race_control, lap
         )
-        control_events.extend(lap_events)
+        # Instante simulado em que o controle decidiu: o feed revela a mensagem
+        # nele e a ordena junto dos eventos que ja tem instante (abandonos,
+        # contatos, boxes), em vez de esperar a volta do lider.
+        control_events.extend(
+            {**event, "time_ms": round(clock_s * 1000.0, 3)} for event in lap_events
+        )
         # O estado resultante vale para a PROXIMA volta: e o que o motor por
         # volta tambem faz (``step`` devolve o estado da volta seguinte).
         next_lap = lap + 1
@@ -1139,10 +1210,67 @@ def simulate_2d_race(
             }
         )
 
+    def _retire_at_point(
+        car: CarSpaceState,
+        motion: MotionIncrement,
+        target_m: float,
+        kind: str,
+        why: dict,
+    ) -> MotionIncrement:
+        """Tire o carro da prova no ponto ``target_m`` da falha agendada.
+
+        Espelha a pane seca: interpola dentro do passo o instante em que o
+        carro alcanca o ponto (fracao 0 se ja o passou, como na saida dos
+        boxes), zera a velocidade e recua ``distance_m`` ate ele, de modo que a
+        trajetoria termina ali e o carro nao ultrapassa depois de condenado.
+
+        O incidente do controle de prova entra na volta da CORRIDA em
+        andamento (a proxima que o lider fechara), nao na volta do carro: a
+        volta do carro ja pode ter sido processada pelo controle, e o
+        incidente de quem nao lidera se perdia (ADR 0017).
+
+        Devolve o movimento truncado ao trecho realmente andado.
+        """
+
+        did = car.driver_id
+        travelled = car.distance_m - motion.start_distance_m
+        fraction = (
+            min(1.0, max(0.0, (target_m - motion.start_distance_m) / travelled))
+            if travelled > 1e-12
+            else 0.0
+        )
+        car.retired = True
+        car.retired_time_s = motion.time_s - motion.dt_s * (1 - fraction)
+        speed_ms = car.speed_ms
+        car.speed_ms = 0.0
+        car.distance_m = motion.start_distance_m + travelled * fraction
+        _log_retirement(
+            car, "mechanical" if kind == MECHANICAL else "weather", speed_ms, why
+        )
+        del scheduled_failures[did]
+        car_lap = max(1, int(car.distance_m // lap_length_m) + 1)
+        if kind == MECHANICAL:
+            mechanical_retired[did] = car_lap
+            incident_kind = "mechanical"
+        else:
+            weather_retired[did] = car_lap
+            incident_kind = "solo_crash"
+        race_lap = control_laps_done + 1
+        pending_incidents.setdefault(race_lap, []).append(
+            Incident(race_lap, incident_kind, (did,))
+        )
+        return replace(
+            motion,
+            distance_m=motion.distance_m * fraction,
+            dt_s=motion.dt_s * fraction,
+            time_s=car.retired_time_s,
+        )
+
     def _on_motion(car: CarSpaceState, motion: MotionIncrement) -> None:
         """Integre recursos e atualize o ritmo, antes dos eventos de serviço/volta."""
 
-        nonlocal _last_weather_time_s, _pending_traffic_m
+        nonlocal _last_weather_time_s, _pending_traffic_m, clock_s
+        clock_s = motion.time_s
         # Avanca o clima uma unica vez por tick (todos os carros no mesmo passo
         # compartilham o mesmo time_s). O cronograma de chuva segue a volta do
         # lider, nao a do carro que por acaso disparou o tick (um retardatario
@@ -1173,6 +1301,20 @@ def simulate_2d_race(
                     ]
                 )
         race_distance_m = total_laps * lap_length_m
+        # Falha agendada (ADR 0017): para o carro no ponto sorteado. Dentro da
+        # pit lane fica adiada ate o primeiro passo de volta a pista. O resto
+        # do passo (borracha, consumo, desgaste) conta so o trecho andado ate a
+        # falha; sem trecho andado, nada mais a integrar.
+        failure = scheduled_failures.get(car.driver_id)
+        if (
+            failure is not None
+            and not car.retired
+            and not motion.in_pit
+            and car.distance_m >= failure[0]
+        ):
+            motion = _retire_at_point(car, motion, *failure)
+            if motion.dt_s <= 1e-10:
+                return
         if not usage_active:
             # Sem consumo nao ha pane seca: o passo inteiro foi percorrido.
             if live_track is not None:
@@ -1219,15 +1361,17 @@ def simulate_2d_race(
         if fuel is not None:
             assert car.fuel_kg is not None
             burned = min(delta.fuel_kg, car.fuel_kg)
-            if delta.fuel_kg > car.fuel_kg + 1e-12:
+            if delta.fuel_kg > car.fuel_kg + 1e-12 and not car.retired:
                 fraction = car.fuel_kg / delta.fuel_kg
                 car.retired = True
                 car.retired_time_s = motion.time_s - motion.dt_s * (1 - fraction)
+                speed_ms = car.speed_ms
                 car.speed_ms = 0.0
                 car.distance_m = (
                     motion.start_distance_m
                     + (car.distance_m - motion.start_distance_m) * fraction
                 )
+                _log_retirement(car, "fuel", speed_ms, {})
                 if motion.in_pit and car.pit_state is not None:
                     car.pit_state = replace(
                         car.pit_state,
@@ -1241,7 +1385,9 @@ def simulate_2d_race(
             car.fuel_kg = max(0.0, car.fuel_kg - burned)
         if live_track is not None:
             # Depois da pane seca, ``fraction`` diz quanto do passo foi andado.
-            _pending_traffic_m += _on_track_distance_m(motion, race_distance_m, fraction)
+            _pending_traffic_m += _on_track_distance_m(
+                motion, race_distance_m, fraction
+            )
         totals = usage_totals[did]
         totals["fuel_burned_kg"] += burned
         if tyre_active:
@@ -1272,8 +1418,10 @@ def simulate_2d_race(
                 lost = temperature_lost_ms[did]
                 key = max(1, lap_now)
                 lost[key] = lost.get(key, 0.0) + (
-                    motion.dt_s * 1000.0
-                    * record["tyre_temperature_ms"] * record["control_factor"]
+                    motion.dt_s
+                    * 1000.0
+                    * record["tyre_temperature_ms"]
+                    * record["control_factor"]
                     / lap_on_track_ms
                 )
                 record["tyre_temperature_lost_ms"] = round(lost[key], 3)
@@ -1396,13 +1544,15 @@ def simulate_2d_race(
                 service["active"] = False
                 if service["added_kg"] > 0:
                     refuels_made[did] += 1
-                    refuel_events.append({
-                        "driver_id": did,
-                        "lap": lap,
-                        "time_ms": round(time_s * 1000, 3),
-                        "fuel_before_kg": service["before_kg"],
-                        "added_kg": service["added_kg"],
-                    })
+                    refuel_events.append(
+                        {
+                            "driver_id": did,
+                            "lap": lap,
+                            "time_ms": round(time_s * 1000, 3),
+                            "fuel_before_kg": service["before_kg"],
+                            "added_kg": service["added_kg"],
+                        }
+                    )
             tyre_by_id[did] = TyreSet(compound, 0)
             car.tyre_wear_laps = 0.0
             fitted_at_m[did] = car.distance_m
@@ -1451,23 +1601,36 @@ def simulate_2d_race(
         if on_progress is not None and lap > progress_lap_done:
             progress_lap_done = lap
             on_progress(min(lap, total_laps), total_laps)
+        # Sorteios de abandono (ADR 0017): no cruzamento da volta ``lap``, com o
+        # mesmo rotulo e risco de antes, mas o disparo AGENDA a falha para a
+        # volta ``lap + 1`` na fracao ``u / risco`` (uniforme, sem sorteio
+        # extra); ``_on_motion`` para o carro quando ele alcanca o ponto. O
+        # carro agendado segue correndo normalmente ate la; se voltar a cruzar
+        # a linha antes (falha adiada pela pit lane), nao sorteia de novo.
+        scheduled = did in scheduled_failures
         # Abandono mecanico: sorteio por volta. Ordem fixa pelo rotulo.
-        if mechanical_hazard_per_lap > 0.0 and lap < total_laps:
+        if not scheduled and mechanical_hazard_per_lap > 0.0 and lap < total_laps:
             hazard = mechanical_hazard_per_lap * reliability_by_id.get(did, 1.0)
-            if rng.uniform01(f"mechanical:{did}:lap:{lap}") < hazard:
-                car.retired = True
-                mechanical_retired[did] = lap
-                pending_incidents.setdefault(lap, []).append(
-                    Incident(lap, "mechanical", (did,))
+            draw = rng.uniform01(f"mechanical:{did}:lap:{lap}")
+            if draw < hazard:
+                scheduled_failures[did] = (
+                    (lap + draw / hazard) * lap_length_m,
+                    MECHANICAL,
+                    {
+                        "draw": draw,
+                        "risk": hazard,
+                        "reliability": reliability_by_id.get(did, 1.0),
+                    },
                 )
-                return
+                scheduled = True
         # Acidente por chuva: o carro roda sozinho. A chance por volta cresce
         # com a agua e dispara com o pneu errado (``crash_multiplier``); a
         # compostura do piloto (habilidade na chuva) a atenua. So atua com pista
         # molhada e so no 2D, como o abandono mecanico. Fluxo de rotulo proprio
         # para nao deslocar os demais sorteios. Vira ``solo_crash`` -> o controle
-        # de prova pode acionar o safety car.
-        if live_track is not None and lap < total_laps:
+        # de prova pode acionar o safety car. O risco usa a agua da volta
+        # concluida e o pneu montado no instante do sorteio.
+        if not scheduled and live_track is not None and lap < total_laps:
             water = _water(lap)
             if water > 0.0:
                 attrs = attributes_by_id.get(did)
@@ -1477,13 +1640,19 @@ def simulate_2d_race(
                     * water
                     * crash_multiplier(tyre_by_id[did].compound, water, wet_skill)
                 )
-                if rng.uniform01(f"weather-crash:{did}:lap:{lap}") < risk:
-                    car.retired = True
-                    weather_retired[did] = lap
-                    pending_incidents.setdefault(lap, []).append(
-                        Incident(lap, "solo_crash", (did,))
+                draw = rng.uniform01(f"weather-crash:{did}:lap:{lap}")
+                if draw < risk:
+                    scheduled_failures[did] = (
+                        (lap + draw / risk) * lap_length_m,
+                        "weather",
+                        {
+                            "draw": draw,
+                            "risk": risk,
+                            "water": water,
+                            "compound": tyre_by_id[did].compound,
+                            "composure": wet_skill,
+                        },
                     )
-                    return
         tyre_by_id[did] = tyre_by_id[did].aged()
 
         # Retrato do estado ao fim desta volta (pneu ja envelhecido ou resetado
@@ -1538,32 +1707,64 @@ def simulate_2d_race(
     stream_live = on_trajectory_chunk is not None and trajectory_chunk_window_s > 0
     window_state = {"end": trajectory_chunk_window_s, "weather_sent": 0}
 
+    def _attach_reserved(chunk: dict) -> None:
+        """Anexe ao chunk as chaves reservadas (paradas, clima, controle).
+
+        Usada no streaming por janela e no chunk FINAL: sem isso, a ultima
+        janela da corrida (tipicamente a ultima volta) chegaria sem a parada de
+        box, o clima e a bandeira desse trecho -- erros visiveis quando o
+        playback ao vivo alcanca o fim antes do usuario abrir os resultados.
+        """
+
+        # Paradas de box ja ocorridas (nao colide com driver_id): o frontend as
+        # usa para o composto e as paradas corretos na classificacao ao vivo.
+        chunk["__pit_events__"] = list(pit_events)
+        # Estado da pista (agua, temperatura, borracha, umidade) novo desde o
+        # ultimo chunk, para o painel de clima variar ao vivo.
+        sent = window_state["weather_sent"]
+        if len(_live_track_series) > sent:
+            chunk["__track_conditions__"] = [
+                list(point) for point in _live_track_series[sent:]
+            ]
+            window_state["weather_sent"] = len(_live_track_series)
+        # Abandonos ja ocorridos, com o INSTANTE real (``retired_time_s``) e a
+        # causa. Ao vivo o carro so tem trajetoria (sem ``history``), entao sem
+        # isto o frontend nao sabe que ele parou: mantinha-o "em prova",
+        # desenhado e na classificacao, ate o resultado completo chegar. O
+        # instante vem da fisica (nao da volta), para o carro sair da prova no
+        # momento do impacto/pane, nao so ao cruzar a linha.
+        retirements = []
+        for did, car in cars_by_id.items():
+            if not car.retired:
+                continue
+            if did in mechanical_retired:
+                cause = MECHANICAL
+            elif did in fuel_retired:
+                cause = FUEL
+            else:
+                cause = CONTACT
+            retirements.append(
+                {
+                    "driver_id": did,
+                    "time_ms": round((car.retired_time_s or 0.0) * 1000.0, 3),
+                    "cause": cause,
+                }
+            )
+        # Controle de prova acumulado (bandeiras por volta, eventos do feed e
+        # contatos), para os logs e a faixa de bandeira ja aparecerem ao vivo.
+        chunk["__race_control__"] = {
+            "race_control_by_lap": list(control_by_lap),
+            "race_control_events": list(control_events),
+            "contact_events_2d": list(contact_events),
+            "retirements_2d": retirements,
+            "retirement_log": list(retirement_log),
+        }
+
     def _on_sample(sample) -> None:
         if stream_live and sample.time_s > window_state["end"]:
             chunk = trajectory_streamer.take_new()
             if any(chunk.values()):
-                # Paradas de box ja ocorridas acompanham o chunk sob uma chave
-                # reservada (nao colide com driver_id): o frontend as usa para
-                # o composto e as paradas corretos na classificacao ao vivo.
-                # Lista pequena (poucas paradas); enviar o acumulado e barato.
-                chunk["__pit_events__"] = list(pit_events)
-                # Estado da pista (agua, temperatura, borracha, umidade) novo
-                # desde o ultimo chunk, para o painel de clima variar ao vivo.
-                sent = window_state["weather_sent"]
-                if len(_live_track_series) > sent:
-                    chunk["__track_conditions__"] = [
-                        list(point) for point in _live_track_series[sent:]
-                    ]
-                    window_state["weather_sent"] = len(_live_track_series)
-                # Controle de prova acumulado (bandeiras por volta, eventos do
-                # feed e contatos), para os logs e a faixa de bandeira ja
-                # aparecerem ao vivo -- e nao "acenderem" so na troca. Listas
-                # pequenas; o acumulado a cada chunk e barato.
-                chunk["__race_control__"] = {
-                    "race_control_by_lap": list(control_by_lap),
-                    "race_control_events": list(control_events),
-                    "contact_events_2d": list(contact_events),
-                }
+                _attach_reserved(chunk)
                 on_trajectory_chunk(chunk)
             # Avanca a janela ate conter o instante atual (lacunas longas entre
             # retratos nao geram janelas vazias nem chunks repetidos).
@@ -1582,6 +1783,7 @@ def simulate_2d_race(
         on_lap_complete=on_lap_complete,
         neutralized_lap=_neutralized_lap if race_control is not None else None,
         standing_start=standing_start,
+        driver_lines=True,
         pit_lane=pit_lane,
         pit_parameters=pit_parameters,
         on_pit_event=_pit_event,
@@ -1599,10 +1801,15 @@ def simulate_2d_race(
     )
 
     trajectory_streamer.finish()
-    if on_trajectory_chunk is not None:
+    if stream_live:
+        # Chunk final: fecha a ultima janela com a trajetoria restante E as
+        # chaves reservadas atualizadas (paradas, clima e controle de prova do
+        # ultimo trecho). Enviado mesmo sem trajetoria nova, para a ultima
+        # parada/bandeira/clima nao se perderem quando a corrida cabe inteira na
+        # janela corrente.
         chunk = trajectory_streamer.take_new()
-        if any(chunk.values()):
-            on_trajectory_chunk(chunk)
+        _attach_reserved(chunk)
+        on_trajectory_chunk(chunk)
 
     per_car: dict[str, list[float]] = {}
     outcome: dict[str, tuple[bool, int | None, float | None]] = {}
@@ -1710,6 +1917,7 @@ def simulate_2d_race(
         "race_control_by_lap": control_by_lap,
         "pit_stop_events": pit_events,
         "contact_events_2d": contact_events,
+        "retirement_log": retirement_log,
         "contact_model": ASSUMED_CONTACT.as_dict(),
         "contact_damage_by_driver": {c.driver_id: c.contact_damage for c in cars},
         # Trajetoria espacial para o frontend desenhar carros lado a lado com
@@ -1723,7 +1931,7 @@ def simulate_2d_race(
             {
                 "kind": "engine_2d",
                 "origin": "assumed",
-                "parameter_version": "motor-2d-v6",
+                "parameter_version": "motor-2d-v9",
                 "rationale": (
                     "ADR 0011: motor 2D de posicao continua. Velocidade, "
                     "ultrapassagem e colisao emergem da fisica espacial; "
@@ -1747,6 +1955,19 @@ def simulate_2d_race(
                 "track_condition_active": live_track is not None or bool(track_states),
                 "race_control_active": race_control is not None,
                 "mechanical_hazard_per_lap": mechanical_hazard_per_lap,
+                "retirement_point": {
+                    "origin": "heuristic",
+                    "parameter_version": RETIREMENT_POINT_VERSION,
+                    "rationale": (
+                        "ADR 0017: o abandono mecanico e a batida na chuva "
+                        "sorteados ao cruzar a linha da volta n ocorrem na "
+                        "volta n+1, na fracao u/risco da volta (uniforme, sem "
+                        "sorteio extra). O carro para no ponto, com o instante "
+                        "real; dentro da pit lane a falha e adiada ate a "
+                        "volta a pista. O incidente vai para a volta da "
+                        "corrida em andamento."
+                    ),
+                },
                 "weather_crash": {
                     "origin": "assumed",
                     "parameter_version": WEATHER_CRASH_PARAMETER_VERSION,
@@ -1772,8 +1993,22 @@ def simulate_2d_race(
                     if tyre_temperature is not None
                     else {"active": False}
                 ),
-                "race_control_active": race_control is not None,
-                "mechanical_hazard_per_lap": mechanical_hazard_per_lap,
+                "lane_change": {
+                    "origin": "assumed",
+                    "parameter_version": LANE_CHANGE_VERSION,
+                    "speed_ratio": ASSUMED_LANE_CHANGE_SPEED_RATIO,
+                    "min_ms": ASSUMED_LANE_CHANGE_MIN_MS,
+                    "max_ms": ASSUMED_LANE_CHANGE_MS,
+                },
+                "driver_lines": {
+                    "origin": "assumed",
+                    "parameter_version": DRIVER_LINES_VERSION,
+                    "start_straight_m": ASSUMED_START_STRAIGHT_M,
+                    "start_straight_spread_m": ASSUMED_START_STRAIGHT_SPREAD_M,
+                    "amplitude_of_usable": ASSUMED_LINE_AMPLITUDE,
+                    "wavelength_m": ASSUMED_LINE_WAVELENGTH_M,
+                    "wavelength_spread_m": ASSUMED_LINE_WAVELENGTH_SPREAD_M,
+                },
                 "side_contact": {
                     **ASSUMED_CONTACT.as_dict(),
                     "parameter_version": ASSUMED_CONTACT.version,

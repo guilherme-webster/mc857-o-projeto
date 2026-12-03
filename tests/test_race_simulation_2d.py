@@ -9,9 +9,13 @@ dos bugs #140 e #141 as reusarem.
 
 import json
 import unittest
+from unittest.mock import patch
 
+from f1_simulator.domain import race_simulation_2d as engine
 from f1_simulator.domain.race_simulation_2d import simulate_2d_race
 from f1_simulator.domain.random_source import SeededRandomSource
+from f1_simulator.domain.track_condition import LiveTrackCondition
+from f1_simulator.domain.weather import RainLevel, WeatherState
 from tests.geometry_support import attribute
 from tests.model_support import parameters, track
 from tests.race_invariants import (
@@ -148,6 +152,56 @@ class RaceSimulation2DTest(unittest.TestCase):
             ]
             first = statuses.index("RETIRED")
             self.assertEqual(statuses[first:], ["RETIRED"] * (len(statuses) - first))
+
+    # --- instante do abandono (ADR 0017) -------------------------------------
+
+    def assert_stops_inside_the_lap(self, result, cause):
+        """Cada abandono de ``cause`` para no meio da volta seguinte a creditada.
+
+        Regressao: o sorteio por volta tirava o carro so ao cruzar a linha, e a
+        trajetoria registrava a volta inteira com ele correndo (e ultrapassando).
+        """
+
+        lap_length = result["track_space_2d"]["lap_length_m"]
+        retired = [
+            row
+            for row in result["classification"]
+            if row["status"] == "RETIRED" and row["retirement_cause"] == cause
+        ]
+        self.assertTrue(retired, "a semente de teste deve produzir abandonos")
+        for row in retired:
+            with self.subTest(driver=row["driver_id"]):
+                last = result["trajectories_2d"][row["driver_id"]][-1]
+                t_ms, distance_m, speed_kmh = last[0], last[1], last[3]
+                done = row["laps_completed"]
+                # Para depois da ultima linha creditada e antes da proxima.
+                self.assertGreater(distance_m, done * lap_length + 1.0)
+                self.assertLess(distance_m, (done + 1) * lap_length - 1.0)
+                self.assertEqual(speed_kmh, 0.0)
+                # O tempo do abandonado e o instante real em que parou.
+                self.assertAlmostEqual(row["total_time_ms"], t_ms, delta=0.1)
+
+    def test_mechanical_retirement_stops_the_car_inside_the_lap(self):
+        self.assert_stops_inside_the_lap(self.retirements, "MECHANICAL")
+
+    def test_wet_crash_stops_the_car_inside_the_lap(self):
+        # Base de risco exagerada so neste teste, para forcar batidas na chuva
+        # em poucas voltas com a semente fixa.
+        live = LiveTrackCondition(
+            [RainLevel.HEAVY] * PLAIN_LAPS,
+            initial_weather=WeatherState(90.0, 1.0),
+        )
+        with patch.object(engine, "ASSUMED_WEATHER_CRASH_BASE_PER_LAP", 0.05):
+            result = self.run_plain(seed=3, live_track=live)
+        # Batida na chuva e relatada como acidente em pista (CONTACT).
+        self.assert_stops_inside_the_lap(result, "CONTACT")
+        assert_classification_invariants(self, result, self.ids, PLAIN_LAPS)
+        assert_history_invariants(self, result, self.ids, PLAIN_LAPS)
+
+    def test_retirement_point_rule_is_disclosed_as_heuristic(self):
+        rule = self.plain["assumptions"][0]["retirement_point"]
+        self.assertEqual(rule["origin"], "heuristic")
+        self.assertEqual(rule["parameter_version"], "retirement-point-v1")
 
     # --- efeitos opcionais -------------------------------------------------
 

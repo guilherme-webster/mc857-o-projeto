@@ -782,6 +782,9 @@ class ParametersView(UIView):
             partial_race["contact_events_2d"] = first_race_control.get(
                 "contact_events_2d", []
             )
+            partial_race["retirement_log"] = first_race_control.get(
+                "retirement_log", []
+            )
         pit_lane_2d = meta.get("pit_lane_2d")
         if pit_lane_2d:
             partial_race["pit_lane_2d"] = pit_lane_2d
@@ -791,6 +794,11 @@ class ParametersView(UIView):
         starting_grid = meta.get("starting_grid")
         if starting_grid:
             partial_race["starting_grid"] = starting_grid
+        # Eco do setup (cronograma de chuva por volta): o rotulo de clima le
+        # ``setup.weather``; sem ele, a tela ao vivo mostraria sempre "Seco".
+        setup_echo = meta.get("setup")
+        if setup_echo:
+            partial_race["setup"] = setup_echo
         # Nome da pista (senao a tela mostra o ID "circuit:18").
         track_reference = meta.get("track_reference")
         if track_reference:

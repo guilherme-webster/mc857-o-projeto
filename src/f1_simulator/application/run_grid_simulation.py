@@ -292,6 +292,17 @@ def _run_2d(
         }
         for position, entry in enumerate(grid, start=1)
     ]
+
+    # O meta do streaming leva o eco do setup (com o cronograma de chuva por
+    # volta): sem ele, a tela ao vivo nao sabe o clima configurado e mostra
+    # "Seco" ate o resultado completo chegar.
+    _meta_with_setup = None
+    if on_meta is not None:
+
+        def _meta_with_setup(meta: dict) -> None:
+            meta.setdefault("setup", _setup_echo(setup))
+            on_meta(meta)
+
     reliability_by_id = {
         entry.driver_id: parameters.reliability_factor(entry.team_id) for entry in grid
     }
@@ -319,7 +330,7 @@ def _run_2d(
         ),
         on_progress=on_progress,
         on_trajectory_chunk=on_trajectory_chunk,
-        on_meta=on_meta,
+        on_meta=_meta_with_setup,
         check_cancelled=check_cancelled,
     )
     result["speed_profiles"] = _speed_profiles_by_driver(

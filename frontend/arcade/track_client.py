@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import gc
 import json
 import os
+import re
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -280,6 +283,125 @@ def run_grid_stream(
     return result
 
 
+#: Acima deste tamanho (caracteres) o JSON e lido aos pedacos.
+_LARGE_JSON_CHARS = 1_000_000
+#: Niveis de objetos/listas percorridos em Python; abaixo disso, decodificador C.
+_LARGE_JSON_DEPTH = 4
+#: Fatia de leitura e pausa (s) cedida ao desenho entre fatias.
+_PARSE_SLICE_S = 0.004
+_PARSE_PAUSE_S = 0.012
+_JSON_DECODER = json.JSONDecoder()
+_JSON_SPACE = re.compile(r"[ \t\n\r]*")
+
+
+def _loads_responsive(text: str):
+    """``json.loads`` que nao congela a janela em respostas grandes.
+
+    O resultado final tem dezenas de MB. Rodar em outra thread nao basta: o
+    desenho faz milhares de chamadas GL e, a cada uma, tem de retomar o GIL de
+    quem esta lendo, e um quadro passa a levar segundos. Por isso a leitura e
+    fatiada e DORME entre as fatias, deixando o laco do Arcade livre.
+    """
+
+    if len(text) < _LARGE_JSON_CHARS:
+        return json.loads(text)
+    # Sem coletas do GC no meio: sao pausas longas e nada aqui forma ciclos.
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        value, end = _decode_nested(
+            text, _skip_space(text, 0), _LARGE_JSON_DEPTH, _Pacer()
+        )
+    finally:
+        # O resultado vive ate o fim da tela: fora das coletas, que senao o
+        # percorreriam inteiro e travariam quadros por centenas de ms.
+        gc.freeze()
+        if gc_was_enabled:
+            gc.enable()
+    if _skip_space(text, end) != len(text):
+        raise json.JSONDecodeError("dados extras", text, end)
+    return value
+
+
+def _skip_space(text: str, index: int) -> int:
+    return _JSON_SPACE.match(text, index).end()
+
+
+class _Pacer:
+    """Pausa a thread leitora sempre que sua fatia de tempo acaba."""
+
+    def __init__(self) -> None:
+        self._slice_start = time.perf_counter()
+
+    def __call__(self) -> None:
+        if time.perf_counter() - self._slice_start >= _PARSE_SLICE_S:
+            time.sleep(_PARSE_PAUSE_S)
+            self._slice_start = time.perf_counter()
+
+
+def _decode_nested(text: str, index: int, depth: int, pace: _Pacer):
+    """``(valor, fim)`` do JSON que comeca em ``index``."""
+
+    opening = text[index : index + 1]
+    if depth == 0 or opening not in ("{", "["):
+        return _JSON_DECODER.raw_decode(text, index)
+    is_object = opening == "{"
+    closing = "}" if is_object else "]"
+    result = {} if is_object else []
+    index = _skip_space(text, index + 1)
+    if text[index : index + 1] == closing:
+        return result, index + 1
+    while True:
+        if is_object:
+            key, index = _JSON_DECODER.raw_decode(text, index)
+            index = _skip_space(text, index)
+            if not isinstance(key, str) or text[index : index + 1] != ":":
+                raise json.JSONDecodeError("chave invalida", text, index)
+            index = _skip_space(text, index + 1)
+        # As trajetorias sao quase todo o volume: ponto a ponto, onde quer que
+        # o bloco esteja no envelope.
+        child_depth = 2 if is_object and key == "trajectories_2d" else depth - 1
+        value, index = _decode_nested(text, index, child_depth, pace)
+        pace()
+        if is_object:
+            result[key] = value
+        else:
+            result.append(value)
+        index = _skip_space(text, index)
+        separator = text[index : index + 1]
+        if separator == closing:
+            return result, index + 1
+        if separator != ",":
+            raise json.JSONDecodeError("separador esperado", text, index)
+        index = _skip_space(text, index + 1)
+
+
+def _iter_lines(response):
+    """Linhas da resposta, lidas em blocos e com pausas para o desenho.
+
+    O ``readline`` do ``http.client`` percorre a linha do resultado final
+    (dezenas de MB) sem folga para a thread do Arcade.
+    """
+
+    read = getattr(response, "read1", None)
+    if read is None:
+        yield from response
+        return
+    pace = _Pacer()
+    parts: list[bytes] = []
+    while block := read(65536):
+        start = 0
+        while (end := block.find(b"\n", start)) >= 0:
+            parts.append(block[start : end + 1])
+            yield b"".join(parts)
+            parts = []
+            start = end + 1
+        parts.append(block[start:])
+        pace()
+    if any(parts):
+        yield b"".join(parts)
+
+
 def _iter_sse(response):
     """Itere ``(event, data)`` de um fluxo SSE; ``data`` e o JSON decodificado.
 
@@ -289,15 +411,20 @@ def _iter_sse(response):
 
     event = "message"
     data_lines: list[str] = []
-    for raw in response:
+    for raw in _iter_lines(response):
         line = raw.decode("utf-8").rstrip("\n").rstrip("\r")
         if line == "":
             if data_lines:
                 payload = "\n".join(data_lines)
                 try:
-                    yield event, json.loads(payload)
+                    value = _loads_responsive(payload)
                 except ValueError:
                     pass
+                else:
+                    yield event, value
+                    # Os pontos acumulados ao vivo duram ate o fim da tela:
+                    # congela-los evita coletas do GC cada vez mais longas.
+                    gc.freeze()
             event = "message"
             data_lines = []
             continue

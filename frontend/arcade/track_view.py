@@ -205,7 +205,7 @@ _STANDING_COLUMNS = {
     "name": ("PILOTO", 32, "left"),
     "time": ("INTERVALO", 262, "right"),
     "tyre": ("PN", 280, "center"),
-    "age": ("VOL", 318, "right"),
+    "lap": ("VOL", 318, "right"),
     "stops": ("PAR", 350, "right"),
     "delta": ("+/-", 392, "right"),
     "fuel": ("COMB (kg)", 472, "right"),
@@ -622,7 +622,6 @@ class TrackView(arcade.View):
         saveable: bool = True,
         live: bool = False,
         live_poll: "Callable[[], None] | None" = None,
-        prebuilt: "dict | None" = None,
         on_abort_live: "Callable[[], None] | None" = None,
         navigator: "StageNavigator | None" = None,
     ) -> None:
@@ -705,27 +704,16 @@ class TrackView(arcade.View):
         self._lap_length = track["lap_length_m"]
         track_physical = track.get("speed_profile_physical")
 
-        # ``prebuilt`` (transicao ao vivo -> completo): o playback e os lookups
-        # pesados ja foram montados numa thread; injeta-os prontos para o
-        # __init__ nao recalcular nada caro. Sem ele, monta como sempre.
-        if prebuilt is not None:
-            self._playback = prebuilt["playback"]
-            self._time_to_dist = prebuilt["time_to_dist"]
-            self._speed_lookup = prebuilt["speed_lookup"]
-        else:
-            self._playback = RacePlayback(race, live=live)
-            # Perfil fisico por piloto (ADR da modelagem de pista): converte a
-            # fracao de volta do RacePlayback em distancia na pista (reta rapida,
-            # curva lenta) e em velocidade km/h. Sem perfil, cai no linear.
-            per_driver = race.get("speed_profiles") or {}
-            self._time_to_dist = {}
-            self._speed_lookup = {}
-            for car in self._playback.cars:
-                profile = per_driver.get(car.driver_id, track_physical)
-                self._time_to_dist[car.driver_id] = _build_time_to_distance(
-                    self._cum, profile
-                )
-                self._speed_lookup[car.driver_id] = _build_speed_lookup(profile)
+        self._track_physical = track_physical
+        self._playback = RacePlayback(race, live=live)
+        # ``_race`` e o dict corrente da corrida; ``_build_speed_lookups`` o le
+        # para os perfis por piloto. Atribuido aqui (antes do uso) e reatribuido
+        # ao resultado completo em ``_ensure_full_applied``.
+        self._race = race
+        # Perfil fisico por piloto (ADR da modelagem de pista): converte a
+        # fracao de volta do RacePlayback em distancia na pista (reta rapida,
+        # curva lenta) e em velocidade km/h. Sem perfil, cai no linear.
+        self._build_speed_lookups()
         self._total_laps = self._playback.total_laps
         self._color_by_driver = {
             car.driver_id: _PALETTE[i % len(_PALETTE)]
@@ -774,9 +762,8 @@ class TrackView(arcade.View):
         self._feed = RaceControlFeed(
             race, {car.driver_id: car.name for car in self._playback.cars}
         )
-        self._weather = _weather_segments(race)
         # Estado da pista por volta (agua, temperatura), quando o backend o envia.
-        self._race = race
+        self._weather = _weather_segments(race)
 
         # Volta inicial da exibicao (sessao da etapa). A corrida ja foi simulada
         # desde a largada; so o relogio da reproducao comeca mais adiante.
@@ -1660,6 +1647,18 @@ class TrackView(arcade.View):
             self._live_poll()
         if self._paused:
             return
+        # Resultado completo ja chegou (``finish_stage``/``finish_run``) e o playback ao vivo
+        # alcancou a borda calculada: aplica o ``history`` automaticamente. Sem
+        # isso, o fim do ao vivo ficaria so com dados da trajetoria (sem OUT,
+        # ordem de chegada errada, sem L&C). A borda, no fim, coincide com o fim
+        # da corrida, entao a transicao cai num instante em que o relogio ja
+        # estava parado -- nao ha engasgo no meio do playback.
+        if (
+            self._live
+            and self._pending_full_race is not None
+            and self._elapsed >= self._playback.live_edge_ms - 1e-6
+        ):
+            self._ensure_full_applied()
         step = dt * BASE_PLAYBACK_SPEED * self._speed * self._direction
         # No modo ao vivo o teto do relogio e a BORDA do que ja foi calculado,
         # nao o fim da corrida (que ainda nao existe): ao alcanca-la o playback
@@ -1700,6 +1699,7 @@ class TrackView(arcade.View):
                 self._race["contact_events_2d"] = race_control.get(
                     "contact_events_2d", []
                 )
+                self._race["retirement_log"] = race_control.get("retirement_log", [])
             if pit_events is not None:
                 # As entradas "Box: ..." do feed vem de ``pit_stop_events``.
                 self._race["pit_stop_events"] = list(pit_events)
@@ -1714,6 +1714,23 @@ class TrackView(arcade.View):
         """Atualize o contador de voltas ja calculadas (eventos ``progress``)."""
 
         self._live_progress = (int(lap), int(total))
+
+    def _build_speed_lookups(self) -> None:
+        """Monte, por piloto, a conversao volta->distancia e o perfil de km/h.
+
+        Chamado no ``__init__`` e de novo em ``_ensure_full_applied``, quando o
+        resultado completo pode trazer carros que o 1o chunk ao vivo nao tinha.
+        """
+
+        per_driver = self._race.get("speed_profiles") or {}
+        self._time_to_dist = {}
+        self._speed_lookup = {}
+        for car in self._playback.cars:
+            profile = per_driver.get(car.driver_id, self._track_physical)
+            self._time_to_dist[car.driver_id] = _build_time_to_distance(
+                self._cum, profile
+            )
+            self._speed_lookup[car.driver_id] = _build_speed_lookup(profile)
 
     def finish_stage(self, race: dict) -> None:
         """A etapa desta view terminou enquanto a view ainda a mostrava ao vivo.
@@ -1747,11 +1764,11 @@ class TrackView(arcade.View):
             self._pending_full_race = outcome.races[self._stage_index - 1].race
 
     def _ensure_full_applied(self) -> None:
-        """Monte e aplique o ``history`` completo, sob demanda (no clique).
+        """Monte e aplique o ``history`` completo, sob demanda.
 
-        Chamado por "Resultados"/"Pular pro fim": roda a montagem na hora. Como
-        a tela vai mudar/pular em seguida, o instante de processamento e natural.
-        Idempotente: so monta uma vez (``_live`` vira False ao aplicar).
+        Chamado por "Resultados"/"Pular pro fim", por "Salvar"/"Proxima etapa" e
+        pelo ``on_update`` quando o relogio alcanca o fim. Roda a montagem na
+        hora. Idempotente: so monta uma vez (``_live`` vira False ao aplicar).
         """
 
         race = self._pending_full_race
@@ -1762,12 +1779,35 @@ class TrackView(arcade.View):
         self._playback.apply_full_cars(full_cars, race)
         self._live = False
         self._race = race
+        # Carros novos no resultado completo (ausentes do 1o chunk) precisam dos
+        # lookups de distancia/velocidade; recalcula para todos.
+        self._build_speed_lookups()
+        self._color_by_driver = {
+            car.driver_id: _PALETTE[i % len(_PALETTE)]
+            for i, car in enumerate(self._playback.cars)
+        }
+        # Trajetoria completa e geometria da pista no modo completo (ao vivo so
+        # havia os chunks acumulados no dict ``race``).
+        self._trajectories = race.get("trajectories_2d") or self._trajectories
+        self._space_2d = race.get("track_space_2d") or self._space_2d
+        self._is_2d = bool(self._trajectories and self._space_2d)
         self._feed = RaceControlFeed(
             race, {car.driver_id: car.name for car in self._playback.cars}
         )
+        self._weather = _weather_segments(race) or self._weather
         self._race_len_ms = self._playback.duration_ms
+        # Volta inicial da sessao da etapa agora que o torneio existe.
+        session = (
+            self._tournament.stage(self._stage_index).planned.session
+            if self._tournament is not None
+            else None
+        )
+        self._start_lap = 1 if session is None else session.first_lap
         self._elapsed = min(elapsed_before, self._race_len_ms)
         self._show_fuel = self._playback.has_fuel or self._show_fuel
+        self._standings_width = (
+            FUEL_STANDINGS_WIDTH if self._show_fuel else STANDINGS_WIDTH
+        )
         self._fuel_scale_kg = _fuel_scale_kg(self._playback) or self._fuel_scale_kg
         self._show_breakdown = self._playback.has_speed_breakdown
 
@@ -2896,8 +2936,8 @@ class TrackView(arcade.View):
     def _draw_standings(self, height: int) -> None:
         """Classificacao ao vivo com pneu, paradas, posicoes ganhas e combustivel.
 
-        O composto e a idade sao os do ultimo retrato do carro; "BOX" marca a
-        volta que termina com parada; quem abandonou mostra a causa. O
+        O composto e o do ultimo retrato do carro e "VOL" e a volta do piloto
+        (nao zera nos boxes); "BOX" marca a volta que termina com parada; quem abandonou mostra a causa. O
         combustivel e interpolado dentro da volta, e "L&C" marca a volta feita
         em lift-and-coast.
         """
@@ -3035,12 +3075,11 @@ class TrackView(arcade.View):
 
         tyre = row.tyre
         letter, tyre_color = ("", car_color)
-        age_text = stops_text = ""
+        stops_text = ""
         if tyre is not None and not row.retired:
             letter, tyre_color = _COMPOUND_STYLE.get(
                 tyre.compound, ("?", _HEADER_COLOR)
             )
-            age_text = "" if tyre.age_laps is None else str(tyre.age_laps)
             stops_text = str(tyre.stops)
 
         if row.retired:
@@ -3073,7 +3112,7 @@ class TrackView(arcade.View):
             "name": (name_text, car_color),
             "time": (time_text, car_color),
             "tyre": (letter, tyre_color),
-            "age": (age_text, car_color),
+            "lap": (str(row.lap), car_color),
             "stops": (stops_text, car_color),
             "delta": delta,
             "fuel": (fuel_text, car_color),

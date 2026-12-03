@@ -596,6 +596,31 @@ class EmergentOvertakeTest(unittest.TestCase):
         self.assertLess(max_lateral, 0.01)
 
 
+class DriverLinesTest(unittest.TestCase):
+    def _run(self, *, standing_start):
+        sp = build_track_space(
+            _rectangle_with_straight(straight_m=5000.0), width_m=12.0
+        )
+        car = CarSpaceState("a", distance_m=-10, lateral_m=2.0)
+        samples = integrate_field(
+            [car], sp, {"a": CarPhysics(v_max_straight_kmh=240)}, total_laps=1,
+            dt_s=0.05, standing_start=standing_start, driver_lines=True,
+        )
+        return [s.cars[0] for s in samples]
+
+    def test_standing_start_holds_grid_lane_before_moving(self):
+        from f1_simulator.domain.track_space import ASSUMED_START_STRAIGHT_M
+
+        states = self._run(standing_start=True)
+        early = [c for c in states if c.distance_m < ASSUMED_START_STRAIGHT_M]
+        self.assertTrue(all(c.lateral_m == 2.0 for c in early))
+
+    def test_free_car_follows_its_own_line_around_the_center(self):
+        states = self._run(standing_start=False)
+        later = [c.lateral_m for c in states if 500 < c.distance_m < 4000]
+        self.assertGreater(max(later) - min(later), 0.5)
+
+
 class CollisionTest(unittest.TestCase):
     def test_lapped_cars_can_still_touch_in_the_rubbing_margin(self):
         from f1_simulator.domain.track_space import _resolve_collisions

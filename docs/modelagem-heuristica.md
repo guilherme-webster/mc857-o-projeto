@@ -232,6 +232,17 @@ mecânico (risco calibrado do colega × confiabilidade da equipe).
 Um incidente durante uma neutralização só a substitui se pedir resposta mais
 grave, ou estende a atual.
 
+**Instante do abandono no motor 2D** (`retirement-point-v1`,
+[ADR 0017](adr/0017-abandono-no-ponto-da-ocorrencia.md)): o sorteio da volta `n`
+de abandono mecânico ou batida na chuva agenda a falha na volta `n + 1`, na
+fração `u / risco`. O carro para nesse ponto (adiado se estiver nos boxes), o
+incidente entra na volta da corrida em andamento e o evento vai para
+`retirement_log`.
+
+A medição abaixo é anterior ao ADR 0017: no 2D, incidentes de quem não liderava
+se perdiam e agora contam, então SC/VSC devem ser mais frequentes. Falta
+remedir.
+
 **Frequência medida** (`scripts/race_control_frequency.py`, 3 sementes × 200
 corridas de 58 voltas): 0,60–0,70 SC+VSC e 0,09–0,10 vermelha por corrida.
 Referência real de 2024: ~0,6 SC/VSC e vermelha em 3 de 18 corridas. A vermelha
@@ -312,8 +323,8 @@ então o carro trocava de faixa no último instante. A v3 declara dois parâmetr
 em `PitLaneParameters`:
 
 - `approach_distance_m = 400`: distância antes da entrada em que o carro passa a
-  buscar o lado dos boxes. Com a troca lateral a 6 m/s, ele chega à borda útil
-  bem antes da linha.
+  buscar o lado dos boxes. A velocidade lateral vem de
+  `speed-proportional-lane-change-assumed-v1` (§6.3).
 - `approach_lateral_fraction = 1.0`: o carro encosta na borda útil do lado dos
   boxes (`usable_m`), em vez de parar em 75% dela.
 
@@ -325,6 +336,36 @@ Os três valores são escolhidos, não medidos (`assumed`). Todos aparecem em
 `assumptions`, e `pit_lane_2d` exporta `approach_lateral_fraction` para o
 frontend ancorar o caminho do carro nos boxes nesse lateral. Corridas salvas
 antes da v3 não trazem o campo, e o frontend usa 0.75 para elas.
+
+- **Reprodutibilidade:** a v3 muda a trajetória da aproximação e da saída dos
+  boxes. Como ultrapassagens e contatos emergem da proximidade espacial, essa
+  mudança altera a ordem dos sorteios seguintes: com a mesma semente, uma
+  corrida nova não reproduz, ponto a ponto, uma rodada feita antes da v3. A
+  reexecução de um torneio salvo antes da v3 (que reenvia o `setup`) também
+  deixa de reproduzir a corrida gravada. As corridas salvas em si não mudam: o
+  `pit_lane_2d` e a trajetória ficam no arquivo e são reabertos como estavam.
+- **Trecho colado na saída:** durante os 120 m de `exit_merge_distance_m` o
+  carro não consulta a decisão de faixa, então não desvia de um carro mais
+  lento à frente na mesma faixa. É uma simplificação assumida do retorno.
+
+### 6.3 Movimento lateral, largada e ritmo nos boxes (motor 2D)
+
+Valores escolhidos, não medidos (`assumed`), declarados em `assumptions`
+(`motor-2d-v9`). Mudam a reprodução por semente.
+
+- **Velocidade lateral** (`speed-proportional-lane-change-assumed-v1`):
+  10% da velocidade do carro, entre 0,5 e 6 m/s.
+- **Largada** (`driver-lines-assumed-v1`): cada carro segue reto na faixa do
+  grid até um ponto entre 150 e 350 m depois da linha, próprio do piloto.
+- **Linha do piloto:** em pista livre, o alvo lateral oscila em torno do centro
+  com amplitude de 35% de `usable_m` e comprimento de onda entre 600 e 1300 m.
+  Fase e comprimento vêm do identificador do piloto, sem consumir sorteios. Sob
+  neutralização o pelotão volta ao centro.
+- **Fila nos boxes:** o carro barrado após avançar parte do passo registra a
+  velocidade média do passo, e não zero.
+- **Limitação conhecida:** a variação de ritmo nos boxes usa `hash()` do Python,
+  que muda entre processos; a mesma semente pode divergir após reiniciar o
+  backend.
 
 `HeuristicPitStrategy` decide no início de cada volta:
 
