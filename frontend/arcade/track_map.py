@@ -25,6 +25,7 @@ from frontend.arcade.track_view import (
     _normalize,
     _pit_lane_stroke_px,
     _smooth_closed,
+    _subdivide_closed,
     _unit_normals,
 )
 
@@ -32,9 +33,27 @@ from frontend.arcade.track_view import (
 _SCALE = 0.5
 #: Fator em que o mapa e desenhado antes de ser reduzido para a tela.
 _SUPERSAMPLE = 4
-#: Largura fisica usada pelo motor 2D; a previa ainda nao tem a corrida.
+#: Largura (m) se o backend nao informar a da pista.
 _WIDTH_M = 12.0
 _CAR_WIDTH_M = 2.0
+
+
+def draw_assumed_marker(
+    canvas: ImageDraw.ImageDraw, x: float, y: float, factor: float
+) -> None:
+    """Circulo ambar com "!": largura assumida, sem origem em database."""
+
+    def box(half_w: float, top: float, bottom: float) -> tuple:
+        return (
+            x - half_w * factor,
+            y + top * factor,
+            x + half_w * factor,
+            y + bottom * factor,
+        )
+
+    canvas.ellipse(box(6, -6, 6), fill=(245, 197, 66))
+    canvas.rectangle(box(1, -3.5, 1), fill=(26, 28, 32))
+    canvas.rectangle(box(1, 2.2, 4), fill=(26, 28, 32))
 
 
 class _RaceGeometry:
@@ -43,6 +62,7 @@ class _RaceGeometry:
     _lane_floor = _TRACK_LANE_MIN_PX
     _lane_scale_px = TrackView._lane_scale_px
     _lateral_scale = TrackView._lateral_scale
+    _width_ratio = TrackView._width_ratio
     _space_pos_at = TrackView._space_pos_at
     _pit_side = TrackView._pit_side
     _build_pit_screen = TrackView._build_pit_screen
@@ -80,13 +100,15 @@ class TrackMap:
 
         screen = place(_smooth_closed(unit[: len(track)]))
 
+        track_width_m = float(payload.get("width_m") or _WIDTH_M)
         geometry = _RaceGeometry()
         geometry._cum = self._cumulative(track)
         geometry._lap_length = self.lap_length_m
         geometry._space_2d = {
-            "width_m": _WIDTH_M,
+            "width_m": track_width_m,
             "car_width_m": _CAR_WIDTH_M,
             "lap_length_m": self.lap_length_m,
+            "width_profile_m": payload.get("width_profile_m") or [],
         }
         geometry._normals = _unit_normals(screen)
         geometry._pit_unit = unit[len(track) :]
@@ -105,12 +127,14 @@ class TrackMap:
             for end in (pit[0], pit[-1])
         )
         geometry._pit_length_m = 0.0
-        geometry._lane_floor = _lane_floor_px(screen, self.lap_length_m, geometry._cum)
+        geometry._lane_floor = _lane_floor_px(
+            screen, self.lap_length_m, geometry._cum, track_width_m
+        )
         pit_screen = geometry._fit_pit_screen(screen, 0.0, 0.0, draw_w, draw_h)
 
         lane_px = geometry._lane_scale_px(screen)
         half = (
-            max(geometry._lane_floor, min(_TRACK_LANE_MAX_PX, _WIDTH_M * lane_px)) / 2
+            max(geometry._lane_floor, min(_TRACK_LANE_MAX_PX, track_width_m * lane_px)) / 2
         )
 
         # Centraliza o conjunto (pista + boxes) e reduz para a caixa.
@@ -127,10 +151,14 @@ class TrackMap:
         self.track_points = tuple(fit(p) for p in screen)
         self.pit_lane_points = tuple(fit(p) for p in pit_screen)
         self._bounds = bounds
+        # Ausente no payload (backend antigo): sem marcador.
+        self.assumed_width = payload.get("width_from_database") is False
         self._half_px = half * scale
         self._edge_px = max(0.8, _TRACK_EDGE_LINE_PX * scale)
         self._pit_stroke_px = max(4.0, _pit_lane_stroke_px(lane_px) * scale)
         self._normals = geometry._normals
+        # Largura local sobre a representativa, ponto a ponto (1 sem perfil).
+        self._ratios = [geometry._width_ratio(d) for d in geometry._cum]
         service = next(p for p in pit if p.get("is_service_point") is True)
         self.service_point = self._along(
             self.pit_lane_points, float(service.get("path_fraction", 0.5))
@@ -206,12 +234,22 @@ class TrackMap:
         stroke(self.pit_lane_points, (190, 146, 52), self._pit_stroke_px)
         stroke(self.pit_lane_points, (64, 68, 74), self._pit_stroke_px / 2)
         dot(self.service_point, 3, (245, 197, 66))
-        # Anel fechado com sobra, para a emenda tambem sair arredondada.
-        ring = (*self.track_points, *self.track_points[:2])
-        stroke(ring, TRACK_EDGE_COLOR, 2 * self._half_px + self._edge_px)
-        stroke(ring, (26, 28, 32), 2 * self._half_px - self._edge_px)
+        # Duas passadas: a borda e o que sobra da faixa clara sob o asfalto, o
+        # que vale para larguras variaveis e curvas fechadas.
+        count = len(self.track_points) - 1  # o ultimo repete o primeiro
+        centers, ratios = _subdivide_closed(
+            self.track_points[:count], self._ratios[:count]
+        )
+        for grow, color in (
+            (self._edge_px / 2, TRACK_EDGE_COLOR),
+            (-self._edge_px / 2, (26, 28, 32)),
+        ):
+            for i, (center, ratio) in enumerate(zip(centers, ratios)):
+                half = self._half_px * ratio + grow
+                stroke((center, centers[(i + 1) % len(centers)]), color, 2 * half)
+                dot(center, half, color)
         (x0, y0), (nx, ny) = self.track_points[0], self._normals[0]
-        reach = self._half_px + 1.0
+        reach = self._half_px * self._ratios[0] + 1.0
         stroke(
             (
                 (x0 - nx * reach, y0 - ny * reach),
@@ -220,4 +258,6 @@ class TrackMap:
             TRACK_EDGE_COLOR,
             2,
         )
+        if self.assumed_width:
+            draw_assumed_marker(canvas, (width - 11) * factor, 11 * factor, factor)
         return image.resize(size, Image.Resampling.LANCZOS)

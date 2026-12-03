@@ -3,16 +3,19 @@ from __future__ import annotations
 import urllib.error
 from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
+from math import atan2, cos, pi, sin
 from queue import Empty, SimpleQueue
 from threading import Thread
 from typing import Protocol
 
 import arcade
+import pyglet
 
 from frontend.arcade.button_text import fit_button_text
 from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
 from frontend.arcade.configuration_state import PlannedRace
 from frontend.arcade.drawing import draw_rounded_panel
+from frontend.arcade.menu_decor import fill_convex
 from frontend.arcade.race_control_feed import RaceControlFeed
 from frontend.arcade.race_launcher import LaunchOutcome
 from frontend.arcade.race_playback import RacePlayback, track_condition_label
@@ -47,6 +50,9 @@ CAR_RADIUS = 7
 # E so apresentacao: a largura fisica real vem de ``track_space_2d.width_m``.
 _TRACK_LANE_MIN_PX = 14.0
 _TRACK_LANE_MAX_PX = 34.0
+# Largura (m) desenhada com ``_TRACK_LANE_MIN_PX``. O piso e proporcional a
+# largura de cada pista: sem isso, em escala de tela todas ficariam iguais.
+_REFERENCE_WIDTH_M = 12.0
 # Circuitos com trechos quase colados (Jeddah, Baku) afinam o piso ate este
 # valor, para o asfalto de um trecho nao cobrir o do vizinho.
 _TRACK_LANE_TIGHT_PX = 7.0
@@ -483,7 +489,54 @@ def _min_dist_to_segments(p, segs) -> float:
     return best**0.5
 
 
-def _lane_floor_px(screen, lap_length_m: float, cum) -> float:
+#: Subdivisoes por trecho da linha central ao desenhar as bordas.
+_EDGE_SUBDIVISIONS = 4
+def _subdivide_closed(points, values):
+    """Catmull-Rom num anel sem ponto repetido; ``values`` interpola linear."""
+
+    n = len(points)
+    dense, extra = [], []
+    for i in range(n):
+        p0, p1, p2, p3 = (points[(i + k) % n] for k in (-1, 0, 1, 2))
+        for step in range(_EDGE_SUBDIVISIONS):
+            t = step / _EDGE_SUBDIVISIONS
+            dense.append(
+                tuple(
+                    0.5
+                    * (
+                        2 * b
+                        + (c - a) * t
+                        + (2 * a - 5 * b + 4 * c - d) * t * t
+                        + (3 * b - a - 3 * c + d) * t**3
+                    )
+                    for a, b, c, d in zip(p0, p1, p2, p3)
+                )
+            )
+            extra.append(values[i] + (values[(i + 1) % n] - values[i]) * t)
+    return dense, extra
+
+
+def _driver_colors(race: Mapping, cars: Sequence) -> dict:
+    """Cor de cada piloto, igual ao vivo, no resultado final e na reproducao.
+
+    A ordem de ``cars`` muda entre a trajetoria ao vivo e o ``history``, entao a
+    cor segue o grid de largada, presente nos dois; sem ele, o ``driver_id``.
+    """
+
+    grid = {
+        str(entry["driver_id"]): entry.get("position", 0)
+        for entry in race.get("starting_grid") or ()
+    }
+    ids = sorted(
+        {*grid, *(car.driver_id for car in cars)},
+        key=lambda i: (i not in grid, grid.get(i, 0), i),
+    )
+    return {i: _PALETTE[n % len(_PALETTE)] for n, i in enumerate(ids)}
+
+
+def _lane_floor_px(
+    screen, lap_length_m: float, cum, width_m: float = _REFERENCE_WIDTH_M
+) -> float:
     """Piso da largura desenhada, limitado pelo vao entre trechos vizinhos.
 
     Para cada ponto mede a distancia (px) ao ponto mais proximo que esteja a
@@ -491,9 +544,10 @@ def _lane_floor_px(screen, lap_length_m: float, cum) -> float:
     cruzamento real (Suzuka) nao afinar o circuito inteiro.
     """
 
+    base = _TRACK_LANE_MIN_PX * width_m / _REFERENCE_WIDTH_M
     gaps = []
     for (x, y), here in zip(screen, cum):
-        nearest = _TRACK_LANE_MIN_PX
+        nearest = base
         for (ox, oy), there in zip(screen, cum):
             along = abs(here - there)
             if abs(x - ox) < nearest and abs(y - oy) < nearest:
@@ -501,7 +555,7 @@ def _lane_floor_px(screen, lap_length_m: float, cum) -> float:
                     nearest = min(nearest, ((x - ox) ** 2 + (y - oy) ** 2) ** 0.5)
         gaps.append(nearest)
     if not gaps:
-        return _TRACK_LANE_MIN_PX
+        return base
     return max(_TRACK_LANE_TIGHT_PX, sorted(gaps)[len(gaps) // 20])
 
 
@@ -743,10 +797,7 @@ class TrackView(arcade.View):
         # curva lenta) e em velocidade km/h. Sem perfil, cai no linear.
         self._build_speed_lookups()
         self._total_laps = self._playback.total_laps
-        self._color_by_driver = {
-            car.driver_id: _PALETTE[i % len(_PALETTE)]
-            for i, car in enumerate(self._playback.cars)
-        }
+        self._color_by_driver = _driver_colors(race, self._playback.cars)
         self._race_len_ms = self._playback.duration_ms
         # Motor 2D: a corrida traz a trajetoria espacial (distancia + lateral por
         # instante). Com ela os carros andam lado a lado e ganham hitbox; sem
@@ -973,6 +1024,9 @@ class TrackView(arcade.View):
             else None
         )
         self._row_texts: list[dict[str, arcade.Text]] = []
+        # As celulas da classificacao (~160 textos) vao num unico lote: uma
+        # chamada de desenho por texto derrubava a taxa de quadros.
+        self._standings_batch = pyglet.graphics.Batch()
         self._header_texts = {
             key: arcade.Text(label, 0, 0, _HEADER_COLOR, 9, bold=True, anchor_x=anchor)
             for key, (label, _, anchor) in _STANDING_COLUMNS.items()
@@ -1285,6 +1339,20 @@ class TrackView(arcade.View):
         lane_min, _ = self._lane_px_limits()
         return max(lane_min, total_px) / 2.0
 
+    def _width_ratio(self, distance_m: float) -> float:
+        """Largura local sobre a representativa; 1 onde nao ha perfil."""
+
+        space = getattr(self, "_space_2d", {})
+        profile = space.get("width_profile_m")
+        lap_m = space.get("lap_length_m")
+        if not profile or not lap_m:
+            return 1.0
+        position = (distance_m % lap_m) / lap_m * len(profile)
+        index = int(position)
+        a = profile[index % len(profile)]
+        b = profile[(index + 1) % len(profile)]
+        return (a + (b - a) * (position - index)) / space.get("width_m", 12.0)
+
     def _pit_side(
         self, screen: list[tuple[float, float]], lane_px: float
     ) -> float:
@@ -1384,7 +1452,11 @@ class TrackView(arcade.View):
         # asfalto, e a folga em px fica constante em relacao a borda.
         width_m = self._space_2d.get("width_m", 12.0)
         car_w = self._space_2d.get("car_width_m", 2.0)
+        profile = self._space_2d.get("width_profile_m") or (width_m,)
+        # Os boxes se afastam da parte mais larga; o carro entra neles pela
+        # largura local da entrada, a mesma que o motor usa.
         half_px = max(self._lane_floor, width_m * lane_px) / 2.0
+        half_px *= max(1.0, max(profile) / width_m)
         # As PONTAS do caminho comecam EXATAMENTE onde o motor deixa o carro ao
         # chegar: ele desloca a lateral para ``entry_side * usable * 0.75`` (m)
         # nos 60 m antes da entrada, com avanco real, e a trajetoria carrega
@@ -1392,7 +1464,10 @@ class TrackView(arcade.View):
         # continuar o movimento real do carro, sem salto nem deslize lateral
         # inventado. ``usable = meia-largura - meia-largura-do-carro`` (igual ao
         # motor), convertido a px pela escala atual.
-        usable_m = max(0.5, width_m / 2.0 - car_w / 2.0)
+        entry_ratio = (
+            TrackView._width_ratio(self, self._pit_entry_m)
+        )
+        usable_m = max(0.5, width_m * entry_ratio / 2.0 - car_w / 2.0)
         # Duas pontas diferentes, uma por requisito:
         # - ``edge_off``: ponta da faixa DESENHADA, na borda do asfalto;
         # - ``car_off``: ponta do caminho que o CARRO segue, no lateral real em
@@ -1560,7 +1635,12 @@ class TrackView(arcade.View):
             self._normals = _unit_normals(screen)
             if getattr(self, "_floor_key", None) != (off_x, off_y, draw_w, draw_h):
                 self._floor_key = (off_x, off_y, draw_w, draw_h)
-                self._lane_floor = _lane_floor_px(screen, self._lap_length, self._cum)
+                self._lane_floor = _lane_floor_px(
+                    screen,
+                    self._lap_length,
+                    self._cum,
+                    getattr(self, "_space_2d", {}).get("width_m", _REFERENCE_WIDTH_M),
+                )
         if self._pit_unit and self._is_2d:
             # O traçado dos boxes so depende do layout pre-zoom; e caro (curva
             # paralela, lacos, afastamento), entao fica em cache por layout.
@@ -1836,10 +1916,7 @@ class TrackView(arcade.View):
         # Carros novos no resultado completo (ausentes do 1o chunk) precisam dos
         # lookups de distancia/velocidade; recalcula para todos.
         self._build_speed_lookups()
-        self._color_by_driver = {
-            car.driver_id: _PALETTE[i % len(_PALETTE)]
-            for i, car in enumerate(self._playback.cars)
-        }
+        self._color_by_driver = _driver_colors(race, self._playback.cars)
         # Trajetoria completa e geometria da pista no modo completo (ao vivo so
         # havia os chunks acumulados no dict ``race``).
         self._trajectories = race.get("trajectories_2d") or self._trajectories
@@ -2223,38 +2300,70 @@ class TrackView(arcade.View):
             return
         lane_px = self._lane_scale_px(screen)
         half_px = self._track_half_px(screen)
-        left_edge = []
-        right_edge = []
-        for i, (cx, cy) in enumerate(screen):
-            nx, ny = self._normals[i]
-            left_edge.append((cx + nx * half_px, cy + ny * half_px))
-            right_edge.append((cx - nx * half_px, cy - ny * half_px))
-
-        # Triangle strip intercalando as duas bordas: cada par de pontos vira
-        # um quad (dois triangulos), sem o problema de concavidade de um unico
-        # poligono grande. Fecha o anel repetindo o primeiro par.
-        strip = []
-        for lp, rp in zip([*left_edge, left_edge[0]], [*right_edge, right_edge[0]]):
-            strip.append(lp)
-            strip.append(rp)
+        # Anel sem o ponto final repetido, subdividido para curvas suaves.
+        ring = len(screen) - 1 if screen[0] == screen[-1] else len(screen)
+        ratios = [
+            self._width_ratio(self._cum[i] if self._cum else 0.0) for i in range(ring)
+        ]
+        centers, ratios = _subdivide_closed(screen[:ring], ratios)
+        halves = [half_px * ratio for ratio in ratios]
+        normals = _unit_normals([*centers, centers[0]])
         asphalt = (26, 28, 32, 255)
         edge = (*track_color[:3], 255)
 
+        # Onde a curva e mais fechada que a meia largura, so a faixa deixa bicos:
+        # discos completam a uniao exata da largura em torno da linha central.
+        tight = []
+        count = len(centers)
+        for i in range(count):
+            (ax, ay), (bx, by), (cx, cy) = (
+                centers[i - 3],
+                centers[i],
+                centers[(i + 3) % count],
+            )
+            ux, uy, vx, vy = bx - ax, by - ay, cx - bx, cy - by
+            turn = abs(atan2(ux * vy - uy * vx, ux * vx + uy * vy))
+            length = ((ux * ux + uy * uy) ** 0.5 + (vx * vx + vy * vy) ** 0.5) / 2
+            if turn * halves[i] * 1.5 > length:
+                tight.append(i)
+        around = [(cos(k * pi / 16), sin(k * pi / 16)) for k in range(33)]
+        points: list[tuple[float, float]] = []
+        colors: list[tuple[int, ...]] = []
+
+        def layer(grow: float, color):
+            before = len(points)
+            sides = []
+            for (cx, cy), (nx, ny), half in zip(centers, normals, halves):
+                reach = half + grow
+                sides.append(
+                    (
+                        (cx + nx * reach, cy + ny * reach),
+                        (cx - nx * reach, cy - ny * reach),
+                    )
+                )
+            for (a, b), (c, d) in zip(sides, [*sides[1:], sides[0]]):
+                points.extend((a, b, c, b, d, c))
+            for i in tight:
+                (cx, cy), r = centers[i], halves[i] + grow
+                for (ax, ay), (bx, by) in zip(around, around[1:]):
+                    points.extend(
+                        (
+                            (cx, cy),
+                            (cx + ax * r, cy + ay * r),
+                            (cx + bx * r, cy + by * r),
+                        )
+                    )
+            colors.extend([color] * (len(points) - before))
+
+        # A borda e o que sobra de uma faixa clara sob o asfalto; assim curvas
+        # mais fechadas que a pista nao desenham lacos. As duas camadas vao num
+        # unico buffer porque o ``ShapeElementList`` nao garante a ordem entre
+        # formas diferentes.
+        layer(_TRACK_EDGE_LINE_PX / 2, edge)
+        layer(-_TRACK_EDGE_LINE_PX / 2, asphalt)
         shapes = arcade.shape_list.ShapeElementList()
         shapes.append(
-            arcade.shape_list.create_triangles_strip_filled_with_colors(
-                strip, [asphalt] * len(strip)
-            )
-        )
-        shapes.append(
-            arcade.shape_list.create_line_strip(
-                [*left_edge, left_edge[0]], edge, _TRACK_EDGE_LINE_PX
-            )
-        )
-        shapes.append(
-            arcade.shape_list.create_line_strip(
-                [*right_edge, right_edge[0]], edge, _TRACK_EDGE_LINE_PX
-            )
+            arcade.shape_list.create_triangles_filled_with_colors(points, colors)
         )
         self._lane_shapes = shapes
         self._lane_px = lane_px
@@ -2365,7 +2474,8 @@ class TrackView(arcade.View):
                 (x - tx * half_len + nx * half_wid, y - ty * half_len + ny * half_wid),
             ]
             color = self._color_by_driver[driver_id]
-            arcade.draw_polygon_filled(corners, color)
+            # Retangulo: dispensa a triangulacao em Python a cada quadro.
+            fill_convex(corners, color)
             if half_wid >= 1.5:
                 arcade.draw_polygon_outline(corners, (12, 14, 18), 1.0)
 
@@ -3018,6 +3128,7 @@ class TrackView(arcade.View):
                         anchor_x=anchor,
                         anchor_y="center",
                         bold=key in ("tyre", "saving"),
+                        batch=self._standings_batch,
                     )
                     for key, (_, _, anchor) in _STANDING_COLUMNS.items()
                 }
@@ -3044,11 +3155,15 @@ class TrackView(arcade.View):
                 arcade.draw_lbwh_rectangle_filled(*rect, _SELECTED_ROW_COLOR)
             if self._show_fuel and row.fuel_kg is not None and not row.retired:
                 self._draw_fuel_gauge(left, y, row.fuel_kg, row.lift_and_coast)
-            for key, (value, color) in cells.items():
+            for key, text in texts.items():
+                value, color = cells.get(key, ("", text.color))
                 if key in _FUEL_COLUMNS and not self._show_fuel:
-                    continue
-                texts[key].text = value
-                texts[key].color = color
+                    value = ""
+                # So reatribui o que mudou: cada troca refaz o layout.
+                if text.text != value:
+                    text.text = value
+                if text.color != color:
+                    text.color = color
             # Posicoes de design das colunas. Um Text guarda x/y em unidades da
             # janela depois de desenhado, entao o layout le os valores daqui.
             name_x = left + self._column_x("name")
@@ -3060,7 +3175,14 @@ class TrackView(arcade.View):
                 x = left + self._column_x(key)
                 if key == "tyre" and value:
                     arcade.draw_circle_outline(x, y, _TYRE_RADIUS, color, 2)
-                self._draw_label(texts[key], x, y)
+                self._apply_label_size(texts[key])
+                texts[key].position = self._canvas_fit().to_window(x, y)
+        for texts in self._row_texts[len(standings[start : start + visible]) :]:
+            for text in texts.values():
+                if text.text:
+                    text.text = ""
+        with self.window.default_camera.activate():
+            self._standings_batch.draw()
         self._draw_standings_scrollbar(top, line_h, visible, len(standings), start)
 
     def _fit_name_and_time(self, texts: dict, name_x: float, time_x: float) -> None:

@@ -16,6 +16,8 @@ from frontend.arcade.menu_decor import (
     draw_shadow,
     draw_sharp_image,
     draw_slash,
+    fill_convex,
+    rounded_points,
 )
 from frontend.arcade.parameters_view import LOGO_PATH
 from frontend.arcade.theme import (
@@ -29,9 +31,6 @@ from frontend.arcade.theme import (
 from frontend.arcade.track_thumbnails import TrackThumbnails
 
 _DESIGN = (1280, 720)
-_DESIGN = (1280, 720)
-#: Duracao do surgimento de um mapa que ainda nao estava pronto, em segundos.
-_FADE_S = 0.35
 BACK_BOUNDS = (1136, 598, 120, 36)
 _HEADER_BOTTOM = 650
 
@@ -39,8 +38,8 @@ _HEADER_BOTTOM = 650
 class TrackGridView(arcade.View):
     """Cartoes de todas as pistas; ``return_view`` e a ``ParametersView``.
 
-    Mapas ja prontos aparecem de imediato; os que chegam depois surgem aos
-    poucos sobre o cartao vazio, sem mensagem de carregamento.
+    Um mapa que ainda nao ficou pronto entra no cartao assim que chega, sem
+    mensagem de carregamento.
     """
 
     def __init__(
@@ -56,18 +55,10 @@ class TrackGridView(arcade.View):
         self._texts: dict[tuple, arcade.Text] = {}
         # Rotulos do quadro atual, desenhados fora da camera escalada.
         self._pending: list[arcade.Text] = []
-        # Opacidade dos mapas que ainda estao surgindo.
-        self._fading: dict[int, float] = {}
         thumbnails.retry()
 
     def on_update(self, delta_time: float) -> None:
-        for index in tuple(self._fading):
-            self._fading[index] += delta_time / _FADE_S
-            if self._fading[index] >= 1.0:
-                del self._fading[index]
-        index = self._thumbnails.step()
-        if index is not None:
-            self._fading[index] = 0.0
+        self._thumbnails.step()
 
     def _fit(self) -> CanvasFit:
         return CanvasFit.fit(_DESIGN, self.window.get_size())
@@ -114,6 +105,27 @@ class TrackGridView(arcade.View):
             self._text(
                 "Todas as pistas", 50, 616, 24, PRIMARY_TEXT_COLOR, anchor_y="center"
             )
+            # Legenda do marcador desenhado pelo proprio mapa (``TrackMap``).
+            if any(m and m.assumed_width for m in self._thumbnails.maps.values()):
+                arcade.draw_circle_filled(836, 616, 6, (245, 197, 66))
+                self._text(
+                    "!",
+                    836,
+                    616,
+                    8,
+                    (26, 28, 32),
+                    bold=True,
+                    anchor_x="center",
+                    anchor_y="center",
+                )
+                self._text(
+                    "Largura assumida, fora de database",
+                    850,
+                    616,
+                    11,
+                    SECONDARY_TEXT_COLOR,
+                    anchor_y="center",
+                )
             for index, (track, bounds) in enumerate(
                 zip(self._tracks, self.card_bounds)
             ):
@@ -140,14 +152,15 @@ class TrackGridView(arcade.View):
         left, bottom, width, height = bounds
         border = ACCENT_COLOR if index == self._selected else PANEL_BORDER_COLOR
         draw_shadow(left, bottom, width, height, 8)
-        draw_rounded_rectangle(left, bottom, width, height, 8, border)
-        draw_rounded_rectangle(
-            left + 2, bottom + 2, width - 4, height - 4, 7, PREVIEW_BACKGROUND_COLOR
+        fill_convex(rounded_points(left, bottom, width, height, 8), border)
+        fill_convex(
+            rounded_points(left + 2, bottom + 2, width - 4, height - 4, 7),
+            PREVIEW_BACKGROUND_COLOR,
         )
         draw_preview_background(left + 1, bottom + 1, width - 2, height - 2, 8)
         track_map = self._thumbnails.maps.get(index)
         if track_map is not None:
-            track_map.draw(min(1.0, self._fading.get(index, 1.0)))
+            track_map.draw()
         elif index in self._thumbnails.maps:
             self._text(
                 "Sem geometria",
