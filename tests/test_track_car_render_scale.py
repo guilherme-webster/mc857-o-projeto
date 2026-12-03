@@ -24,6 +24,8 @@ class CarRenderScaleTest(unittest.TestCase):
             _aspect=2.0,
             _pit_unit=[],
             _unit=[(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)],
+            _cum=[0.0, 1000.0, 1500.0, 2500.0, 3000.0],
+            _lap_length=3000.0,
             _is_2d=True,
         )
         # _projected aplica o zoom ao final: o objeto de teste precisa do estado dele.

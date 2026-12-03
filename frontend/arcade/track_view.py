@@ -47,6 +47,9 @@ CAR_RADIUS = 7
 # E so apresentacao: a largura fisica real vem de ``track_space_2d.width_m``.
 _TRACK_LANE_MIN_PX = 14.0
 _TRACK_LANE_MAX_PX = 34.0
+# Circuitos com trechos quase colados (Jeddah, Baku) afinam o piso ate este
+# valor, para o asfalto de um trecho nao cobrir o do vizinho.
+_TRACK_LANE_TIGHT_PX = 7.0
 # --- Pit lane (apresentacao; parametros assumidos, nao calibrados) -------------
 # A pit lane e desenhada parametricamente no MESMO espaco da pista e dos carros:
 # (distance_m ao longo da centerline, lateral_m a partir do centro) convertidos
@@ -67,7 +70,7 @@ _PIT_LANE_CLEARANCE_PX = 10.0
 # Rampa longa: a faixa se separa da pista devagar, sem "comecar do nada".
 _PIT_LANE_RAMP_M = 80.0
 # Espessura (px) da linha de borda do asfalto, em ``_ensure_lane_geometry``.
-_TRACK_EDGE_LINE_PX = 1.5
+_TRACK_EDGE_LINE_PX = 1.1
 
 
 def _pit_lane_stroke_px(lane_px: float) -> float:
@@ -480,6 +483,28 @@ def _min_dist_to_segments(p, segs) -> float:
     return best**0.5
 
 
+def _lane_floor_px(screen, lap_length_m: float, cum) -> float:
+    """Piso da largura desenhada, limitado pelo vao entre trechos vizinhos.
+
+    Para cada ponto mede a distancia (px) ao ponto mais proximo que esteja a
+    mais de 250 m dele pela pista. Usa o percentil 5, e nao o minimo, para um
+    cruzamento real (Suzuka) nao afinar o circuito inteiro.
+    """
+
+    gaps = []
+    for (x, y), here in zip(screen, cum):
+        nearest = _TRACK_LANE_MIN_PX
+        for (ox, oy), there in zip(screen, cum):
+            along = abs(here - there)
+            if abs(x - ox) < nearest and abs(y - oy) < nearest:
+                if min(along, lap_length_m - along) > 250.0:
+                    nearest = min(nearest, ((x - ox) ** 2 + (y - oy) ** 2) ** 0.5)
+        gaps.append(nearest)
+    if not gaps:
+        return _TRACK_LANE_MIN_PX
+    return max(_TRACK_LANE_TIGHT_PX, sorted(gaps)[len(gaps) // 20])
+
+
 def _unit_normals(unit):
     """Normal unitaria (para a esquerda do sentido) em cada ponto da centerline.
 
@@ -610,6 +635,9 @@ class TrackView(arcade.View):
     classificacao vem de ``RacePlayback``, construido a partir do ``history``
     do motor; a view so converte voltas em metros e metros em pontos da tela.
     """
+
+    #: Piso do asfalto deste circuito (px a 1x), ver ``_lane_floor_px``.
+    _lane_floor = _TRACK_LANE_MIN_PX
 
     def __init__(
         self,
@@ -1279,6 +1307,21 @@ class TrackView(arcade.View):
         side = (px - cx) * nx + (py - cy) * ny
         return 1.0 if side >= 0 else -1.0
 
+    def _fit_pit_screen(
+        self, screen, off_x: float, off_y: float, draw_w: float, draw_h: float
+    ) -> list[tuple[float, float]]:
+        """Afine o asfalto enquanto a faixa dos boxes nao couber ao lado dele.
+
+        Sem espaco entre os trechos (Monaco), a faixa passaria por baixo da
+        pista. O piso desce 1 px por vez ate ela caber ou ate o minimo.
+        """
+
+        while True:
+            pit = self._build_pit_screen(screen, off_x, off_y, draw_w, draw_h)
+            if not self._pit_hidden or self._lane_floor <= _TRACK_LANE_TIGHT_PX:
+                return pit
+            self._lane_floor = max(_TRACK_LANE_TIGHT_PX, self._lane_floor - 1.0)
+
     def _build_pit_screen(
         self,
         screen: list[tuple[float, float]],
@@ -1341,7 +1384,7 @@ class TrackView(arcade.View):
         # asfalto, e a folga em px fica constante em relacao a borda.
         width_m = self._space_2d.get("width_m", 12.0)
         car_w = self._space_2d.get("car_width_m", 2.0)
-        half_px = max(_TRACK_LANE_MIN_PX, width_m * lane_px) / 2.0
+        half_px = max(self._lane_floor, width_m * lane_px) / 2.0
         # As PONTAS do caminho comecam EXATAMENTE onde o motor deixa o carro ao
         # chegar: ele desloca a lateral para ``entry_side * usable * 0.75`` (m)
         # nos 60 m antes da entrada, com avanco real, e a trajetoria carrega
@@ -1378,7 +1421,7 @@ class TrackView(arcade.View):
             usable_m
             * self._pit_approach_fraction
             * lane_px
-            * self._lateral_scale(lane_px, _TRACK_LANE_MIN_PX)
+            * self._lateral_scale(lane_px, self._lane_floor)
         )
         # O CORPO fica inteiro fora do asfalto (``edge_off`` ja desconta a
         # espessura do traco), a uma folga da borda desenhada.
@@ -1458,8 +1501,16 @@ class TrackView(arcade.View):
             / len(dilated[max(0, i - k) : i + k + 1])
             for i in range(len(dilated))
         ]
-        offs = [max(car_off, b - s) for b, s in zip(base, smoothed)]
+        # O recolhimento suavizado nunca leva a faixa para baixo do asfalto onde
+        # a borda ainda cabe: so mergulha nos pontos em que nao ha espaco.
+        offs = [
+            max(car_off, b - s, min(edge_off, f))
+            for b, s, f in zip(base, smoothed, feasible)
+        ]
         offs[0], offs[-1] = car_off, car_off
+        self._pit_hidden = sum(
+            f < edge_off <= b for f, b in zip(feasible, base)
+        ) / len(base)
         # Por dentro de curvas fechadas a paralela forma lacos; corte-os.
         pit_screen = [
             p for p, _ in _remove_loops([(at(d, o), d) for d, o in zip(dists, offs)])
@@ -1507,13 +1558,16 @@ class TrackView(arcade.View):
             # A geometria normalizada tem eixos escalados de modo independente.
             # A normal só é perpendicular no espaço projetado da janela.
             self._normals = _unit_normals(screen)
+            if getattr(self, "_floor_key", None) != (off_x, off_y, draw_w, draw_h):
+                self._floor_key = (off_x, off_y, draw_w, draw_h)
+                self._lane_floor = _lane_floor_px(screen, self._lap_length, self._cum)
         if self._pit_unit and self._is_2d:
             # O traçado dos boxes so depende do layout pre-zoom; e caro (curva
             # paralela, lacos, afastamento), entao fica em cache por layout.
             key = (off_x, off_y, draw_w, draw_h)
             if getattr(self, "_pit_cache_key", None) != key:
                 self._pit_cache_key = key
-                self._pit_pre = self._build_pit_screen(
+                self._pit_pre = self._fit_pit_screen(
                     screen, off_x, off_y, draw_w, draw_h
                 )
             self._pit_screen = self._pit_pre
@@ -1604,7 +1658,7 @@ class TrackView(arcade.View):
     def _lane_px_limits(self) -> tuple[float, float]:
         """Largura minima e maxima da faixa em pixels, acompanhando o zoom."""
 
-        return _TRACK_LANE_MIN_PX * self._zoom, _TRACK_LANE_MAX_PX * self._zoom
+        return self._lane_floor * self._zoom, _TRACK_LANE_MAX_PX * self._zoom
 
     def _clip_to_track_area(self, active: bool) -> None:
         """Recorta a pista a sua area, para o zoom nao invadir a classificacao,
