@@ -152,6 +152,8 @@ _STATUS_STYLE = {
     "RED": ((200, 30, 40), PRIMARY_TEXT_COLOR),
 }
 _RESTART_STYLE = ((40, 170, 90), PRIMARY_TEXT_COLOR)
+# Largura minima da faixa de bandeira (px de design); acima disso ela segue o texto.
+_STATUS_BAND_MIN_W = 160
 _TRACK_TINT = {
     "YELLOW": (235, 190, 40),
     "VSC": (235, 150, 40),
@@ -849,7 +851,9 @@ class TrackView(arcade.View):
         )
         # Contador de progresso do calculo, no canto, enquanto a corrida ainda
         # e computada (playback incremental, Opcao A): "voltas calculadas N/Y".
-        self._live_hint = arcade.Text("", 20, 0, _HEADER_COLOR, 12)
+        self._live_hint = arcade.Text(
+            "", 0, 0, _HEADER_COLOR, 12, anchor_x="right"
+        )
         # Rotulo do botao "Abortar" do modo ao vivo.
         self._abort_text = arcade.Text(
             "Abortar simulação",
@@ -1123,12 +1127,17 @@ class TrackView(arcade.View):
         return _BAR_WIDTHS[name]
 
     def _abort_rect(self):
-        """(left, bottom, width, height) do botao 'Abortar', no canto inferior.
+        """(left, bottom, width, height) do botao 'Abortar', na barra inferior.
 
-        Fica a esquerda, longe da barra de botoes do fim (a direita).
+        Fica logo a esquerda de "Salvar corrida", na mesma linha da barra. Assim
+        nao invade o feed de mensagens da corrida, que ocupa o canto inferior
+        esquerdo a partir de y=52 (ver ``_draw_race_control``).
         """
 
-        return (320, _BAR_BOTTOM, 200, _BAR_HEIGHT)
+        save_left, bottom, _, _ = self._bar_rect("save")
+        # Mesma largura dos botoes da barra (ver ``_BAR_WIDTHS``).
+        width = _BAR_WIDTHS["save"]
+        return (save_left - _BAR_GAP - width, bottom, width, _BAR_HEIGHT)
 
     def _abort_available(self) -> bool:
         """Mostra 'Abortar' enquanto a corrida inteira ainda nao terminou.
@@ -2428,7 +2437,9 @@ class TrackView(arcade.View):
                         )
                     else:
                         self._live_hint.text = "Calculando a corrida…"
-                    self._draw_label(self._live_hint, 20, 44)
+                    # Canto superior direito, abaixo do clima: fica longe do feed
+                    # (canto inferior esquerdo) e da faixa de bandeira (centro).
+                    self._draw_label(self._live_hint, width - 20, height - 64)
                 if self._saveable:
                     self._draw_button(
                         self._switch_rect(),
@@ -3080,10 +3091,14 @@ class TrackView(arcade.View):
                 background, foreground = _STATUS_STYLE.get(
                     status.status, (_SWITCH_BG, PRIMARY_TEXT_COLOR)
                 )
-            band_w, band_h = 260, 30
+            # A faixa acompanha o texto (com um minimo), em vez de largura fixa.
+            # Com largura fixa, ela cobria o inicio da linha de clima (canto
+            # superior direito) e o titulo da pista (canto superior esquerdo).
+            band_h = 30
+            self._status_text.text = status.label
+            band_w = max(_STATUS_BAND_MIN_W, self._status_text.content_width + 28)
             left, bottom = (width - band_w) / 2, height - 52
             arcade.draw_lbwh_rectangle_filled(left, bottom, band_w, band_h, background)
-            self._status_text.text = status.label
             self._status_text.color = foreground
             self._draw_label(self._status_text, width / 2, bottom + band_h / 2)
 
