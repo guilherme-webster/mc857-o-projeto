@@ -157,6 +157,7 @@ def launch_plan(
     cancelled: Callable[[], bool] = lambda: False,
     on_trajectory: Callable[[dict], None] = lambda series: None,
     on_meta: Callable[[dict], None] = lambda meta: None,
+    on_stage_done: Callable[[int, "LaunchedRace"], None] = lambda number, launched: None,
 ) -> LaunchOutcome:
     """Garanta um grid e rode as etapas na ordem do plano.
 
@@ -165,10 +166,11 @@ def launch_plan(
     cooperativamente a etapa em curso e impede o inicio das seguintes.
 
     ``on_meta(meta)`` e ``on_trajectory(chunk)`` alimentam o playback incremental
-    (Opcao A) da PRIMEIRA etapa enquanto ela e calculada: o primeiro traz os
-    metadados da pista uma vez, o segundo traz as fatias de trajetoria. Apenas a
-    primeira etapa transmite; as demais rodam normalmente e so aparecem quando o
-    torneio avanca.
+    (Opcao A) de cada etapa enquanto ela e calculada: o primeiro traz os
+    metadados da pista, o segundo traz as fatias de trajetoria. Todas as etapas
+    transmitem, e cada evento traz ``__stage__`` (numero da etapa,
+    1-based). ``on_stage_done(numero, LaunchedRace)`` avisa quando cada etapa
+    termina, sem esperar o fim do torneio.
     """
 
     progress(LaunchProgress("Conferindo o grid no backend…"))
@@ -209,11 +211,14 @@ def launch_plan(
                 )
             )
 
-        # Só a primeira etapa transmite ao vivo; nas demais os callbacks são
-        # inertes (o playback incremental vale para a corrida aberta). Vão como
-        # keyword para clientes que não suportam streaming ignorarem sem quebrar.
-        stage_trajectory = on_trajectory if stage_index == 0 else (lambda series: None)
-        stage_meta = on_meta if stage_index == 0 else (lambda meta: None)
+        # Toda etapa transmite ao vivo. Cada evento leva o numero da etapa em
+        # ``__stage__``, porque o SSE nao o informa; quem consome separa as etapas.
+        def stage_trajectory(series: dict, _number: int = number) -> None:
+            on_trajectory({**series, "__stage__": _number})
+
+        def stage_meta(meta: dict, _number: int = number) -> None:
+            on_meta({**meta, "__stage__": _number})
+
         race = client.run_grid(
             run_setup(
                 planned,
@@ -227,7 +232,9 @@ def launch_plan(
             on_meta=stage_meta,
         )
         track = client.fetch_track(planned.circuit_id)
-        launched.append(LaunchedRace(planned, race, track))
+        launched_race = LaunchedRace(planned, race, track)
+        launched.append(launched_race)
+        on_stage_done(number, launched_race)
     return LaunchOutcome(
         tuple(launched),
         grid_note,

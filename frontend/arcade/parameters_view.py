@@ -49,6 +49,7 @@ from frontend.arcade.configuration_state import (
 from frontend.arcade.drawing import caret_visible
 from frontend.arcade.race_launcher import (
     HttpRaceClient,
+    LaunchedRace,
     LaunchOutcome,
     LaunchProgress,
     launch_plan,
@@ -741,15 +742,17 @@ class ParametersView(UIView):
 
     def _open_live_race(
         self, meta: dict, first_chunk: dict, track_payload: dict, live_poll,
-        on_abort_live=None,
+        on_abort_live=None, navigator=None, stage_index: int = 1,
     ):
-        """Abra a visualizacao ao vivo da 1a etapa com a trajetoria ja calculada.
+        """Abra a visualizacao ao vivo de uma etapa com a trajetoria ja calculada.
 
         Monta um ``race`` parcial com os metadados da pista (``track_space_2d``,
         ``total_laps``) e a primeira fatia de trajetoria, e abre a ``TrackView``
-        em modo ``live``. As fatias seguintes chegam por ``apply_live_chunk`` e o
-        resultado completo por ``finish_live`` (a tela e preenchida no lugar,
-        sem ser recriada). Devolve a view para a tela de carregamento alimenta-la.
+        em modo ``live``, com ``navigator`` para as setas entre etapas. As fatias
+        seguintes chegam por ``apply_live_chunk``; o fim da etapa e o resultado do
+        plano chegam pela tela de carregamento (``finish_stage``/``finish_run``),
+        que preenche a view no lugar, sem recria-la. Devolve a view para a tela de
+        carregamento alimenta-la.
         """
 
         from frontend.arcade.track_view import TrackView
@@ -813,9 +816,11 @@ class ParametersView(UIView):
             track_payload,
             partial_race,
             notices=(),
+            stage_index=stage_index,
             live=True,
             live_poll=live_poll,
             on_abort_live=on_abort_live,
+            navigator=navigator,
         )
         self.window.show_view(view)
         return view
@@ -2448,9 +2453,16 @@ def backend_simulation_runner(
     cancelled: Callable[[], bool] = lambda: False,
     on_trajectory: Callable[[dict], None] = lambda series: None,
     on_meta: Callable[[dict], None] = lambda meta: None,
+    on_stage_done: Callable[[int, LaunchedRace], None] = lambda number, launched: None,
 ) -> LaunchOutcome:
     """Runner de producao: roda o plano no backend HTTP configurado."""
 
     return launch_plan(
-        plan, HttpRaceClient(), progress, cancelled, on_trajectory, on_meta
+        plan,
+        HttpRaceClient(),
+        progress,
+        cancelled,
+        on_trajectory,
+        on_meta,
+        on_stage_done=on_stage_done,
     )

@@ -22,11 +22,16 @@ from typing import Any
 import arcade
 
 from frontend.arcade import track_client
+from frontend.arcade.button_text import fit_button_text
 from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
-from frontend.arcade.configuration_state import SimulationPlan
+from frontend.arcade.configuration_state import PlannedRace, SimulationPlan
 from frontend.arcade.drawing import draw_rounded_panel
-from frontend.arcade.race_launcher import LaunchCancelled, LaunchOutcome, LaunchProgress
-from frontend.arcade.saved_tournaments import session_from_outcome
+from frontend.arcade.race_launcher import (
+    LaunchCancelled,
+    LaunchedRace,
+    LaunchOutcome,
+    LaunchProgress,
+)
 from frontend.arcade.theme import (
     BACKGROUND_COLOR,
     ERROR_COLOR,
@@ -36,6 +41,7 @@ from frontend.arcade.theme import (
     SECONDARY_TEXT_COLOR,
     WEATHER_TIMELINE_COLORS,
 )
+from frontend.arcade.tournament_session import TournamentSession
 from frontend.arcade.track_preview import TrackPreviewGeometry, fit_track_preview
 
 # Canvas de design: todo o layout usa estas medidas fixas, e a janela so recebe
@@ -92,6 +98,21 @@ def next_index(current: int, step: int, count: int) -> int:
     return (current + step) % count
 
 
+def stage_state(finished: bool, buffer: Mapping[str, Any] | None) -> str:
+    """Estado de uma etapa para as setas: ``"done"``, ``"running"`` ou ``"missing"``.
+
+    "running" vale com metadados ou com alguma fatia de trajetoria, porque a view
+    ao vivo so abre com as duas coisas. Sem nada no buffer, a etapa ainda nao
+    comecou (ou o backend ainda nao a alcancou).
+    """
+
+    if finished:
+        return "done"
+    if buffer is not None and (buffer["meta"] is not None or buffer["chunks"]):
+        return "running"
+    return "missing"
+
+
 class SimulationLoadingView(arcade.View):
     """Acompanha ``runner(plan, progress, cancelled)`` e leva ao resultado."""
 
@@ -103,21 +124,22 @@ class SimulationLoadingView(arcade.View):
         on_done: Callable[[LaunchOutcome], None],
         grid_loader: Callable[[], Any] = track_client.fetch_current_grid,
         track_loader: Callable[[str], dict] = track_client.fetch_track,
-        on_live_start: Callable[
-            [Mapping[str, Any], Mapping[str, Any], dict, Callable[[], None]], Any
-        ]
-        | None = None,
+        on_live_start: Callable[..., Any] | None = None,
     ) -> None:
         """``return_view`` precisa aceitar ``show_message(texto, cor)``; e a
         tela da configuracao, para onde o botao de abortar volta.
 
-        ``on_live_start(meta, first_chunk, track_payload)`` (Opcao A), quando
-        dado, e chamado na thread do Arcade assim que a PRIMEIRA fatia de
-        trajetoria da primeira etapa chega (e os metadados e a geometria ja
-        estao disponiveis); deve montar e exibir a visualizacao ao vivo e
-        devolve-la (um objeto com ``apply_live_chunk`` e ``finish_live``). As
-        fatias seguintes vao para ``apply_live_chunk`` e o resultado completo
-        para ``finish_live``. Sem ele, a tela espera o ``done`` e abre normal.
+        ``on_live_start(meta, first_chunk, track_payload, live_poll,
+        on_abort_live, navigator=..., stage_index=...)`` (Opcao A), quando dado,
+        e chamado na thread do Arcade quando uma etapa tem metadados e a primeira
+        fatia de trajetoria. Deve montar e exibir a visualizacao ao vivo da etapa
+        e devolve-la (um objeto com ``apply_live_chunk``, ``finish_stage`` e
+        ``finish_run``). ``navigator`` e esta tela, que troca de etapa pelas setas.
+        Sem ele, a tela espera o ``done`` e abre normal.
+
+        Quando o usuario troca de etapa durante a corrida, a janela passa a ser
+        uma ``TrackView`` dessa etapa (reproducao se ela ja terminou, ao vivo se
+        ainda calcula). Esta tela continua drenando a fila enquanto isso.
         """
 
         super().__init__()
@@ -129,16 +151,26 @@ class SimulationLoadingView(arcade.View):
         self._track_loader = track_loader
         self._on_live_start = on_live_start
         # Visualizacao ao vivo: NAO abre sozinha; so quando o usuario clica
-        # "Assistir ao vivo". Ate la, os chunks de trajetoria sao acumulados em
-        # ``_live_chunks`` para serem reproduzidos de uma vez ao abrir.
+        # "Assistir ao vivo". Ate la, a trajetoria de cada etapa fica guardada em
+        # ``_live_stages`` para ser reproduzida de uma vez ao abrir.
         self._live_view: Any = None
-        # Fatias de trajetoria recebidas antes de a view abrir (a trajetoria do
-        # backend e cumulativa por deltas; guardar tudo permite abrir ja no
-        # instante atual do calculo, sem perder nada).
-        self._live_chunks: list[dict] = []
-        # Metadados da pista (``track_space_2d``/``total_laps``) do evento
-        # ``meta``, guardados ate o primeiro chunk para abrir a view em 2D.
-        self._live_meta: dict | None = None
+        # Etapa (1-based) que a visualizacao ao vivo acompanha. Ha no maximo uma
+        # view ao vivo: ao trocar de etapa, a anterior e descartada.
+        self._watched_stage = 1
+        # View de etapa atualmente na janela (ao vivo ou reproducao), ou None
+        # enquanto a tela de carregamento e a que esta visivel.
+        self._stage_view: Any = None
+        # Buffers por etapa: ``meta`` (metadados da pista, ``track_space_2d`` etc.) e
+        # ``chunks`` (fatias de trajetoria, cumulativas por deltas). As fatias ficam
+        # guardadas mesmo depois de aplicadas, para recriar a view ao vivo ao voltar
+        # a etapa. ``RacePlayback`` nao altera as fatias recebidas.
+        self._live_stages: dict[int, dict[str, Any]] = {}
+        # Corrida completa de cada etapa concluida (``on_stage_done``), para as
+        # reproducoes. O resultado do plano inteiro chega em ``_outcome`` e o
+        # torneio, montado uma vez, em ``_tournament``.
+        self._launched: dict[int, LaunchedRace] = {}
+        self._outcome: LaunchOutcome | None = None
+        self._tournament: TournamentSession | None = None
         # Geometria bruta por circuito (buscada uma vez) e prévias ajustadas
         # a area do canvas de design. A area nunca muda com a janela, entao a
         # previa so e refeita quando o circuito ou a area mudam.
@@ -196,9 +228,17 @@ class SimulationLoadingView(arcade.View):
                 if self._on_live_start is not None:
                     self._results.put(("meta", payload))
 
+            def stage_done(number: int, launched: LaunchedRace) -> None:
+                self._results.put(("stage_done", (number, launched)))
+
             try:
                 outcome = self._runner(
-                    self._plan, progress, self._cancel.is_set, trajectory, meta
+                    self._plan,
+                    progress,
+                    self._cancel.is_set,
+                    trajectory,
+                    meta,
+                    stage_done,
                 )
             except LaunchCancelled:
                 self._results.put(("cancelled", None))
@@ -229,10 +269,10 @@ class SimulationLoadingView(arcade.View):
     def _pump(self) -> None:
         """Drene a fila de eventos do backend e despache cada um.
 
-        Chamado pelo ``on_update`` desta tela e, depois que a visualizacao ao
-        vivo assume a janela, pelo ``on_update`` dela (via ``live_poll``): a
-        tela de carregamento deixa de receber ``on_update``, mas os workers
-        continuam enfileirando chunks/``done`` aqui.
+        Chamado pelo ``on_update`` desta tela e, depois que uma view de etapa
+        assume a janela, pelo ``on_update`` dela (via ``live_poll``): a tela de
+        carregamento deixa de receber ``on_update``, mas os workers continuam
+        enfileirando chunks, fins de etapa e o ``done`` aqui.
         """
 
         while True:
@@ -257,7 +297,7 @@ class SimulationLoadingView(arcade.View):
                     if payload.lap and payload.laps:
                         self._live_view.set_live_progress(payload.lap, payload.laps)
             elif kind == "meta":
-                self._live_meta = payload  # type: ignore[assignment]
+                self._handle_meta(payload)  # type: ignore[arg-type]
             elif kind == "trajectory":
                 self._handle_trajectory(payload)  # type: ignore[arg-type]
             elif kind == "error":
@@ -276,77 +316,93 @@ class SimulationLoadingView(arcade.View):
             elif kind == "cancelled":
                 self._return_to_form("Simulação cancelada.", SECONDARY_TEXT_COLOR)
                 return
+            elif kind == "stage_done":
+                number, launched = payload  # type: ignore[misc]
+                self._handle_stage_done(number, launched)
             elif kind == "done":
-                # Com a visualizacao ao vivo ja aberta, preenche-a com o
-                # resultado completo (classificacao, pneu, combustivel) no lugar,
-                # sem recriar a tela; senao, abre normalmente.
-                if self._live_view is not None:
-                    outcome: LaunchOutcome = payload  # type: ignore[assignment]
-                    # Monta a TournamentSession e injeta na view ao vivo: sem
-                    # ela, o ao vivo perderia as etapas 2+, a pontuacao do
-                    # torneio, os avisos de grid e a volta inicial da sessao
-                    # (viraria sempre uma corrida avulsa). Se a sessao nao puder
-                    # ser montada, ainda entrega o resultado da 1a etapa.
-                    tournament = None
-                    try:
-                        tournament = session_from_outcome(outcome)
-                    except (KeyError, TypeError, ValueError):
-                        tournament = None
-                    self._live_view.finish_live(
-                        outcome.races[0].race, tournament, 1
-                    )
-                else:
-                    self._on_done(payload)  # type: ignore[arg-type]
+                # Com uma etapa na janela (ao vivo ou reproducao), ela recebe o
+                # resultado do plano no lugar; senao, abre a tela de resultados.
+                self._finish_run(payload)  # type: ignore[arg-type]
                 return
 
     def _handle_trajectory(self, chunk: Mapping[str, Any]) -> None:
-        """Acumule as fatias; a view ao vivo so abre quando o usuario clica.
+        """Guarde a fatia na etapa dela; se a view ao vivo a acompanha, aplique-a.
 
-        Enquanto ``_live_view`` e ``None``, cada chunk vai para ``_live_chunks``
-        (reproduzidos de uma vez em ``_open_live_view``). Depois de a view
-        abrir, os chunks vao direto para ela. Chunks acumulados antes do ``meta``
-        nao se perdem: ``_open_live_view`` so e habilitado quando o ``meta`` ja
-        chegou, e ai reproduz tudo o que estava na fila.
+        Toda fatia entra no buffer da etapa, mesmo quando ja foi aplicada, porque
+        ao trocar de etapa a view ao vivo e recriada a partir dele (ver
+        ``_build_live_view``). A view ao vivo so existe para a etapa em foco.
         """
 
         if self._on_live_start is None or not chunk:
             return
-        if self._live_view is not None:
-            # Ja assistindo: aplica direto.
-            self._live_view.apply_live_chunk(chunk)
-        else:
-            # Ainda na tela de loading: acumula para reproduzir ao abrir.
-            self._live_chunks.append(chunk)
+        stage = int(chunk.get("__stage__", 1))
+        series = {key: value for key, value in chunk.items() if key != "__stage__"}
+        self._stage_buffer(stage)["chunks"].append(series)
+        if self._live_view is not None and stage == self._watched_stage:
+            self._live_view.apply_live_chunk(series)
+
+    def _handle_meta(self, payload: Mapping[str, Any]) -> None:
+        """Guarde os metadados da etapa indicada em ``__stage__`` (padrao 1)."""
+
+        stage = int(payload.get("__stage__", 1))
+        meta = {key: value for key, value in payload.items() if key != "__stage__"}
+        self._stage_buffer(stage)["meta"] = meta
+
+    def _stage_buffer(self, stage: int) -> dict[str, Any]:
+        """Buffer de metadados e trajetoria da etapa ``stage``, criado sob demanda."""
+
+        return self._live_stages.setdefault(stage, {"meta": None, "chunks": []})
+
+    def _watchable(self, stage: int) -> bool:
+        """Se a etapa ``stage`` tem metadados, fatias e a geometria da pista."""
+
+        if self._on_live_start is None:
+            return False
+        buffer = self._live_stages.get(stage)
+        if buffer is None or buffer["meta"] is None or not buffer["chunks"]:
+            return False
+        circuit = self._plan.races[stage - 1].circuit_id
+        return self._track_payloads.get(circuit) is not None
 
     def _can_watch(self) -> bool:
-        """Se da para abrir a visualizacao ao vivo (ha chunk, meta e geometria)."""
+        """Se o botao "Assistir ao vivo" da tela de carregamento vale agora."""
 
-        if self._on_live_start is None or self._live_view is not None:
-            return False
-        if self._live_meta is None or not self._live_chunks:
-            return False
-        first_circuit = self._plan.races[0].circuit_id
-        return self._track_payloads.get(first_circuit) is not None
+        return self._live_view is None and self._watchable(self._watched_stage)
 
     def _open_live_view(self) -> None:
-        """Abra a visualizacao ao vivo com os chunks acumulados ate agora.
+        """Abra a visualizacao ao vivo da etapa em foco (botao "Assistir ao vivo")."""
 
-        So quando o usuario clica "Assistir ao vivo". Abre com a primeira fatia
-        e reproduz as demais de uma vez, para chegar ao instante atual do
-        calculo. A partir dai, novos chunks vao direto para a view.
+        if self._can_watch():
+            self._build_live_view(self._watched_stage)
+
+    def _build_live_view(self, stage: int) -> None:
+        """Monte a visualizacao ao vivo da etapa ``stage`` a partir do buffer dela.
+
+        ``on_live_start`` abre e exibe a view com o ``meta`` e a primeira fatia; as
+        demais fatias do buffer sao reproduzidas de uma vez, para chegar ao
+        instante atual do calculo. Depois disso, cada chunk novo chega por
+        ``_handle_trajectory``. Esta view substitui qualquer view ao vivo anterior.
         """
 
-        if not self._can_watch():
-            return
-        first_circuit = self._plan.races[0].circuit_id
-        track_payload = self._track_payloads[first_circuit]
-        first, rest = self._live_chunks[0], self._live_chunks[1:]
-        self._live_view = self._on_live_start(
-            self._live_meta, first, track_payload, self._pump, self.abort_live
+        buffer = self._live_stages[stage]
+        circuit = self._plan.races[stage - 1].circuit_id
+        track_payload = self._track_payloads[circuit]
+        first, rest = buffer["chunks"][0], buffer["chunks"][1:]
+        view = self._on_live_start(
+            buffer["meta"],
+            first,
+            track_payload,
+            self._pump,
+            self.abort_live,
+            navigator=self,
+            stage_index=stage,
         )
         for chunk in rest:
-            self._live_view.apply_live_chunk(chunk)
-        self._live_chunks = []
+            view.apply_live_chunk(chunk)
+        self._live_view = view
+        self._stage_view = view
+        self._watched_stage = stage
+        self._give_outcome(view)
 
     def abort_live(self) -> None:
         """Aborte o calculo a partir da visualizacao ao vivo e volte a config.
@@ -358,6 +414,105 @@ class SimulationLoadingView(arcade.View):
 
         self._cancel.set()
         self._return_to_form("Simulação abortada.", SECONDARY_TEXT_COLOR)
+
+    # -- etapas durante a corrida -----------------------------------------------
+    #
+    # Esta tela e o ``StageNavigator`` das views de etapa (ver track_view.py): diz
+    # o estado de cada etapa e troca a janela quando o usuario usa as setas. As
+    # views nunca leem os buffers diretamente.
+
+    def _handle_stage_done(self, number: int, launched: LaunchedRace) -> None:
+        """Etapa ``number`` terminou. Se a view ao vivo a acompanhava, ela vira replay.
+
+        A view recebe a corrida completa da etapa e deixa de ser alimentada, pois
+        nao ha mais fatias dela. Continua na janela, agora como reproducao.
+        """
+
+        self._launched[number] = launched
+        if self._live_view is not None and self._watched_stage == number:
+            view, self._live_view = self._live_view, None
+            view.finish_stage(launched.race)
+
+    def _finish_run(self, outcome: LaunchOutcome) -> None:
+        """O plano inteiro terminou: entregue o resultado a view que esta na janela.
+
+        Sem view de etapa na janela, o resultado segue pelo ``on_done``, como antes.
+        """
+
+        self._outcome = outcome
+        if self._stage_view is None:
+            self._on_done(outcome)
+            return
+        self._give_outcome(self._stage_view)
+
+    def _give_outcome(self, view: Any) -> None:
+        """Entregue o resultado do plano a uma view de etapa, se ele ja existir.
+
+        O torneio (``TournamentSession``) e montado uma unica vez e reaproveitado
+        pelas demais views. Se o backend mandar uma corrida sem classificacao, o
+        torneio nao se monta: "Resultados" fica indisponivel, sem derrubar a tela.
+        """
+
+        outcome = self._outcome
+        if outcome is None:
+            return
+        if self._tournament is None:
+            try:
+                self._tournament = TournamentSession(
+                    outcome.races,
+                    outcome.rules,
+                    (outcome.grid_note, *outcome.warnings),
+                    outcome.tournament_seed,
+                )
+            except (KeyError, TypeError, ValueError):
+                return
+        view.finish_run(outcome, self._tournament)
+
+    def _show_stage(self, number: int) -> None:
+        """Troque a janela pela etapa ``number`` (pedido das setas).
+
+        Etapa concluida vira reproducao completa, sem alimentacao. Etapa em curso
+        abre a view ao vivo a partir do buffer dela. Etapa sem dados nao troca nada.
+        """
+
+        status = self.stage_status(number)
+        if status == "done":
+            from frontend.arcade.track_view import TrackView
+
+            self._live_view = None
+            launched = self._launched[number]
+            view = TrackView(
+                launched.track,
+                launched.race,
+                notices=(),
+                live=False,
+                live_poll=self._pump,
+                on_abort_live=self.abort_live,
+                navigator=self,
+                stage_index=number,
+            )
+            self._stage_view = view
+            self._give_outcome(view)
+            self.window.show_view(view)
+        elif status == "running" and self._watchable(number):
+            self._build_live_view(number)
+
+    # -- StageNavigator (ver frontend.arcade.track_view.StageNavigator) ---------
+
+    @property
+    def total_stages(self) -> int:
+        return len(self._plan.races)
+
+    def stage_status(self, number: int) -> str:
+        """``"done"``, ``"running"`` (ja tem dados) ou ``"missing"`` para a etapa."""
+
+        return stage_state(number in self._launched, self._live_stages.get(number))
+
+    def planned_of(self, number: int) -> PlannedRace:
+        return self._plan.races[number - 1]
+
+    def go_to(self, number: int) -> None:
+        self._show_stage(number)
 
     # -- acoes -------------------------------------------------------------------
 
@@ -602,6 +757,16 @@ class SimulationLoadingView(arcade.View):
             if text.width is None or abs(text.width - target_width) > 1e-6:
                 text.width = target_width
 
+    def _fit_label(self, text: arcade.Text, max_width: float, base_size: float) -> None:
+        """Reduz a fonte de ``text`` para caber em ``max_width`` (unidades de design).
+
+        Mesmo caminho de grid_view.py: ``fit_button_text`` mede em tamanho de design,
+        e o tamanho final vira o tamanho de design do texto.
+        """
+
+        fit_button_text(text, max_width, base_size)
+        self._label_sizes[text] = text.font_size
+
     def _draw_label(self, text: arcade.Text, x: float, y: float) -> None:
         """Desenha ``text`` em (x, y) de design, rasterizado na escala da janela.
 
@@ -649,7 +814,8 @@ class SimulationLoadingView(arcade.View):
         """Barra fina logo abaixo do status, com o progresso do plano."""
 
         left, bottom, height = 40, 60, 8
-        bar_w = width - 340  # mesma largura do texto de status
+        # Termina 20 px antes do botao "Assistir ao vivo" (x = width - 500), para nao cobri-lo.
+        bar_w = width - 560
         arcade.draw_lbwh_rectangle_filled(left, bottom, bar_w, height, (33, 42, 53))
         fill = ERROR_COLOR if self._error is not None else PRIMARY_TEXT_COLOR
         fraction = progress_fraction(self._progress)
@@ -891,17 +1057,17 @@ class SimulationLoadingView(arcade.View):
         label = (
             "Abortar simulação" if self._error is None else "Voltar à configuração"
         )
-        self._draw_text(
+        text = self._text(
             "abort-label",
             label,
-            left + w / 2,
-            bottom + h / 2,
             PRIMARY_TEXT_COLOR,
             13,
             bold=True,
             anchor_x="center",
             anchor_y="center",
         )
+        self._fit_label(text, w - 16, 13)
+        self._draw_label(text, left + w / 2, bottom + h / 2)
         self._draw_watch_button(rects)
 
     def _draw_watch_button(self, rects) -> None:
@@ -927,17 +1093,17 @@ class SimulationLoadingView(arcade.View):
             text_color = PRIMARY_TEXT_COLOR
             label = "Assistir ao vivo"
         _rounded(left, bottom, w, h, background, radius=6)
-        self._draw_text(
+        text = self._text(
             "watch-label",
             label,
-            left + w / 2,
-            bottom + h / 2,
             text_color,
             13,
             bold=True,
             anchor_x="center",
             anchor_y="center",
         )
+        self._fit_label(text, w - 16, 13)
+        self._draw_label(text, left + w / 2, bottom + h / 2)
 
 
 def _rounded(
