@@ -45,10 +45,24 @@ from f1_simulator.domain.track_geometry import TrackGeometry
 #: uso educacional.
 ASSUMED_TIME_STEP_S = 0.1
 
-#: Velocidade lateral maxima de troca de faixa (m/s). Hipotese assumida: um
-#: carro leva cerca de um segundo para cruzar a pista inteira. Governa quao
-#: rapido a manobra de ultrapassagem se desloca para o lado.
+#: Velocidade lateral de troca de faixa, proporcional a velocidade do carro:
+#: ``ratio * velocidade``, entre o piso e o teto (m/s). Com 0,1 o carro anda
+#: 1 m de lado a cada 10 m a frente e so atinge o teto a partir de 216 km/h. O
+#: piso evita que um carro quase parado atras de outro fique preso sem poder
+#: desviar. Hipoteses assumidas, nao calibradas.
 ASSUMED_LANE_CHANGE_MS = 6.0
+ASSUMED_LANE_CHANGE_SPEED_RATIO = 0.1
+ASSUMED_LANE_CHANGE_MIN_MS = 0.5
+LANE_CHANGE_VERSION = "speed-proportional-lane-change-assumed-v1"
+
+
+def lane_change_speed_ms(speed_ms: float) -> float:
+    """Velocidade lateral maxima (m/s) de um carro a ``speed_ms`` (m/s)."""
+
+    return max(
+        ASSUMED_LANE_CHANGE_MIN_MS,
+        min(ASSUMED_LANE_CHANGE_MS, ASSUMED_LANE_CHANGE_SPEED_RATIO * speed_ms),
+    )
 
 #: Folga longitudinal (m) a partir da qual um carro mais rapido "sente" o da
 #: frente e considera tentar passar. Ordem de grandeza de alguns comprimentos
@@ -243,7 +257,7 @@ class CarSpaceState:
     length_m: float = ASSUMED_CAR_LENGTH_M
     width_m: float = ASSUMED_CAR_WIDTH_M
     #: Faixa lateral que o carro procura ocupar. A ultrapassagem move este alvo;
-    #: ``lateral_m`` caminha ate ele, limitado por ``ASSUMED_LANE_CHANGE_MS``.
+    #: ``lateral_m`` caminha ate ele, limitado por ``lane_change_speed_ms``.
     target_lateral_m: float = 0.0
     #: ``driver_id`` do carro que esta sendo ultrapassado agora. Enquanto nao
     #: nulo, o atacante mantem a faixa de ataque ate completar a passagem, em vez
@@ -749,8 +763,6 @@ def integrate_field(
         car.driver_id: (physics_by_id[car.driver_id], *ceilings[car.driver_id])
         for car in order
     }
-    # Passo lateral maximo por iteracao: invariante no laco (constantes).
-    max_step_lat = ASSUMED_LANE_CHANGE_MS * dt_s
     samples = [FieldSample(0.0, tuple(_frozen(c) for c in order))]
     # ``on_sample`` recebe cada retrato assim que e produzido (o inicial e os do
     # laco), para a borda transmitir a trajetoria enquanto a corrida corre. E
@@ -852,7 +864,8 @@ def integrate_field(
                     lap_length,
                 )
             # (2) move a lateral em direcao ao alvo, limitada pela velocidade
-            # lateral (``max_step_lat`` e invariante, calculado antes do laco).
+            # lateral, proporcional a velocidade atual do carro.
+            max_step_lat = lane_change_speed_ms(car.speed_ms) * dt_s
             delta = car.target_lateral_m - car.lateral_m
             lateral = car.lateral_m + max(-max_step_lat, min(max_step_lat, delta))
             if lateral != car.lateral_m:
@@ -1555,7 +1568,7 @@ def _side_is_clear(
         width_m=car.width_m,
     )
     displacement = candidate_lateral_m - car.lateral_m
-    duration_s = abs(displacement) / ASSUMED_LANE_CHANGE_MS
+    duration_s = abs(displacement) / lane_change_speed_ms(car.speed_ms)
     for other in by_distance:
         if other.driver_id == car.driver_id:
             continue
