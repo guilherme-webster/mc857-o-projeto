@@ -467,6 +467,7 @@ def simulate_2d_race(
     race_control: RaceControlParameters | None = HEURISTIC_RACE_CONTROL,
     standing_start: bool = True,
     width_m: float | None = None,
+    width_profile_m: Sequence[float] = (),
     dt_s: float = 0.2,
     pit_parameters: PitLaneParameters = PitLaneParameters(),
     usage_parameters: DynamicUsageParameters = DynamicUsageParameters(),
@@ -540,9 +541,11 @@ def simulate_2d_race(
     """
 
     track = (
-        build_track_space(geometry)
+        build_track_space(geometry, width_profile_m=width_profile_m)
         if width_m is None
-        else build_track_space(geometry, width_m=width_m)
+        else build_track_space(
+            geometry, width_m=width_m, width_profile_m=width_profile_m
+        )
     )
     lap_length_m = track.lap_length_m
 
@@ -556,6 +559,8 @@ def simulate_2d_race(
         "car_width_m": ASSUMED_CAR_WIDTH_M,
         "lap_length_m": lap_length_m,
     }
+    if track.width_profile_m:
+        track_space_2d["width_profile_m"] = list(track.width_profile_m)
 
     tyre_active = compounds is not None and track_params is not None
     usage_active = tyre_active or fuel is not None
@@ -749,7 +754,7 @@ def simulate_2d_race(
         # longitudinalmente, os carros nao largam emparelhados nem roçam.
         pos = entry["grid_position"]
         side = 1.0 if pos % 2 == 1 else -1.0
-        usable = track.bounds.usable_m
+        usable = track.bounds_at(-pos * GRID_ROW_SPACING_M).usable_m
         lateral = max(-usable, min(usable, side * GRID_LATERAL_OFFSET_M))
         offset = pos * GRID_ROW_SPACING_M
         cars.append(

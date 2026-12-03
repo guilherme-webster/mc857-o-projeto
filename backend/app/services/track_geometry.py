@@ -48,11 +48,19 @@ def history_repository():
 
 def _geometry_payload(geometry) -> dict:
     from f1_simulator.domain.speed_dynamics import steady_lap
+    from f1_simulator.domain.track_widths import (
+        track_width_m,
+        track_width_profile_m,
+        width_from_database,
+    )
 
     samples = steady_lap(geometry)
     return {
         "circuit_id": geometry.circuit_id,
         "lap_length_m": geometry.lap_length_m,
+        "width_m": track_width_m(geometry.circuit_id),
+        "width_profile_m": list(track_width_profile_m(geometry.circuit_id)),
+        "width_from_database": width_from_database(geometry.circuit_id),
         "speed_profile_physical": [
             {
                 "distance_m": s.distance_m,

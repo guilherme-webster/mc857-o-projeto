@@ -48,6 +48,11 @@ from f1_simulator.domain.track_condition import (
     simulate_track_conditions,
 )
 from f1_simulator.domain.track_geometry import TrackGeometry
+from f1_simulator.domain.track_widths import (
+    TRACK_WIDTHS_VERSION,
+    track_width_m,
+    track_width_profile_m,
+)
 from f1_simulator.domain.weather import (
     ASSUMED_WEATHER_PARAMETERS,
     RainLevel,
@@ -332,7 +337,12 @@ def _run_2d(
         on_trajectory_chunk=on_trajectory_chunk,
         on_meta=_meta_with_setup,
         check_cancelled=check_cancelled,
+        width_m=track_width_m(geometry.circuit_id),
+        width_profile_m=track_width_profile_m(geometry.circuit_id),
     )
+    # Proveniencia da largura (``assumed``; ver ``domain.track_widths``).
+    if "track_space_2d" in result:
+        result["track_space_2d"]["width_version"] = TRACK_WIDTHS_VERSION
     result["speed_profiles"] = _speed_profiles_by_driver(
         geometry, grid, attributes, car_physics_by_driver
     )

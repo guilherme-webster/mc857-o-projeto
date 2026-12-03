@@ -16,7 +16,7 @@ está em metros, como em ``cumulative_distance_m``.
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from math import ceil, hypot, pi, sin
 from zlib import crc32
@@ -182,10 +182,28 @@ class TrackSpace:
     width_m: float
     xy_per_metre: float
     geometry: TrackGeometry
+    #: Largura (m) em fracoes iguais da volta; vazio significa ``width_m`` em
+    #: toda a pista. ``width_m`` continua sendo o valor representativo.
+    width_profile_m: tuple[float, ...] = ()
 
     @property
     def bounds(self) -> LateralBounds:
         return LateralBounds(self.width_m / 2, ASSUMED_CAR_WIDTH_M)
+
+    def width_at(self, distance_m: float) -> float:
+        """Largura a ``distance_m`` (periodica), interpolada no perfil."""
+
+        profile = self.width_profile_m
+        if not profile or not self.lap_length_m:
+            return self.width_m
+        position = (distance_m % self.lap_length_m) / self.lap_length_m * len(profile)
+        index = int(position)
+        a = profile[index % len(profile)]
+        b = profile[(index + 1) % len(profile)]
+        return a + (b - a) * (position - index)
+
+    def bounds_at(self, distance_m: float) -> LateralBounds:
+        return LateralBounds(self.width_at(distance_m) / 2, ASSUMED_CAR_WIDTH_M)
 
     def position(self, distance_m: float, lateral_m: float) -> tuple[float, float]:
         """Ponto ``(x, y)`` a ``distance_m`` ao longo da volta e ``lateral_m`` do centro."""
@@ -222,6 +240,7 @@ class TrackSpace:
 def build_track_space(
     geometry: TrackGeometry,
     width_m: float = ASSUMED_TRACK_WIDTH_M,
+    width_profile_m: Sequence[float] = (),
 ) -> TrackSpace:
     """Envolva a linha de centro numa faixa com largura e normais por ponto.
 
@@ -266,7 +285,14 @@ def build_track_space(
                 ny=ny,
             )
         )
-    return TrackSpace(tuple(points), lap_length_m, width_m, xy_per_metre, geometry)
+    return TrackSpace(
+        tuple(points),
+        lap_length_m,
+        width_m,
+        xy_per_metre,
+        geometry,
+        tuple(width_profile_m),
+    )
 
 
 @dataclass(slots=True)
@@ -775,7 +801,7 @@ def integrate_field(
     for car in cars:
         physics = physics_by_id[car.driver_id]
         ceilings[car.driver_id] = speed_ceiling(track.geometry, physics)
-        car.clamp_lateral(track.bounds)
+        car.clamp_lateral(track.bounds_at(car.distance_m))
         # Largada parada (opt-in): o carro parte de zero e acelera pela propria
         # fisica, como um grid real. Sem ela, mantem-se a largada de regime do
         # ADR 0010, que inicia no teto do ponto de partida para o tempo de volta
@@ -785,7 +811,6 @@ def integrate_field(
 
     race_distance = total_laps * track.lap_length_m
     lap_length = track.lap_length_m
-    usable = track.bounds.usable_m
     by_id = {c.driver_id: c for c in cars}
     laps_done = {c.driver_id: 0 for c in cars}
     # Ordem estavel por ``driver_id`` para o retrato (``FieldSample``) e para a
@@ -854,6 +879,7 @@ def integrate_field(
             # (1) decisao de faixa: tenta passar quem segura, senao volta ao centro.
             # Sob neutralizacao a fila se mantem: o carro converge ao centro e
             # nao busca ultrapassagem, como atras do Safety Car.
+            usable = track.bounds_at(car.distance_m).usable_m
             if neutralized:
                 car.overtaking = None
                 car.target_lateral_m = 0.0
@@ -875,8 +901,13 @@ def integrate_field(
                 dx, dy = p_enter[1] - c_x, p_enter[2] - c_y
                 entry_side = 1.0 if (dx * nx + dy * ny) >= 0 else -1.0
                 car.overtaking = None
+                entry_usable = track.bounds_at(
+                    car.pit_request.entry_distance_m
+                ).usable_m
                 car.target_lateral_m = (
-                    entry_side * usable * pit_parameters.approach_lateral_fraction
+                    entry_side
+                    * entry_usable
+                    * pit_parameters.approach_lateral_fraction
                 )
             elif (
                 car.pit_merge_until_m is not None
@@ -917,7 +948,7 @@ def integrate_field(
                 car.lateral_m = _limit_lateral_move(
                     car, lateral, by_distance, race_distance, lap_length
                 )
-            car.clamp_lateral(track.bounds)
+            car.clamp_lateral(track.bounds_at(car.distance_m))
 
             # (3) velocidade longitudinal: acelera/freia em direcao ao teto.
             # O teto e reduzido por ``speed_scale`` (pneu, combustivel, clima).
