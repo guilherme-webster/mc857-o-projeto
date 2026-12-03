@@ -18,7 +18,8 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from math import ceil, hypot, sin
+from math import ceil, hypot, pi, sin
+from zlib import crc32
 
 from f1_simulator.domain.pit_lane import (
     PitLaneParameters,
@@ -88,6 +89,35 @@ ASSUMED_TRACK_WIDTH_M = 12.0
 #: irreais na largada. Cobre a aceleracao inicial ate o pelotao se espalhar;
 #: depois dela a colisao volta. Hipotese de apresentacao, nao calibrada.
 ASSUMED_START_ZONE_M = 500.0
+
+#: Trecho (m, apos a linha) em que, na largada parada, cada carro segue reto na
+#: faixa do proprio lugar no grid antes de disputar posicao ou ir ao centro.
+#: Hipotese de apresentacao, nao calibrada.
+ASSUMED_START_STRAIGHT_M = 150.0
+#: Espalhamento (m) do fim desse trecho entre pilotos, para nao virarem juntos.
+ASSUMED_START_STRAIGHT_SPREAD_M = 200.0
+
+#: Em pista livre cada piloto oscila em torno do centro em vez de andar todos
+#: sobre a mesma linha: amplitude (fracao da meia largura util) e comprimento de
+#: onda (m, minimo e variacao). Hipoteses de apresentacao, nao calibradas.
+ASSUMED_LINE_AMPLITUDE = 0.35
+ASSUMED_LINE_WAVELENGTH_M = 600.0
+ASSUMED_LINE_WAVELENGTH_SPREAD_M = 700.0
+
+
+def _driver_fraction(driver_id: str, salt: str) -> float:
+    """Valor estavel em [0, 1) por piloto, sem consumir o sorteio da corrida."""
+
+    return (crc32(f"{salt}:{driver_id}".encode()) % 1000) / 1000.0
+
+
+def _preferred_line_m(driver_id: str, distance_m: float, usable_m: float) -> float:
+    """Lateral que o piloto busca em pista livre neste ponto da corrida."""
+
+    wavelength = (ASSUMED_LINE_WAVELENGTH_M
+                  + ASSUMED_LINE_WAVELENGTH_SPREAD_M * _driver_fraction(driver_id, "wave"))
+    phase = 2 * pi * _driver_fraction(driver_id, "phase")
+    return ASSUMED_LINE_AMPLITUDE * usable_m * sin(2 * pi * distance_m / wavelength + phase)
 
 #: Dimensões assumidas de um carro (m), para a exclusão espacial e a colisão das
 #: fatias seguintes. Não calibradas; ordem de grandeza de um F1 moderno.
@@ -474,6 +504,7 @@ def _advance_pit_lane(
     assert car.pit_request is not None and car.pit_state is not None
     request = car.pit_request
     remaining = dt_s
+    moved_m = 0.0  # deslocamento nos boxes acumulado neste passo
 
     def event(name: str) -> None:
         if on_event is not None:
@@ -630,7 +661,9 @@ def _advance_pit_lane(
             ),
         )
         if step <= 1e-10:
-            car.speed_ms = 0.0
+            # Quem segue em fila avanca ate o limite e so entao e barrado no
+            # resto do passo: a velocidade e a media do que andou, nao zero.
+            car.speed_ms = moved_m / dt_s
             _notify_motion(
                 car,
                 on_motion,
@@ -646,6 +679,7 @@ def _advance_pit_lane(
         remaining -= elapsed
         start_distance = car.distance_m
         car.speed_ms = cur_target_speed
+        moved_m += step
         car.pit_state = replace(state, path_distance_m=state.path_distance_m + step)
         car.distance_m = path.race_distance(
             request.entry_distance_m, car.pit_state.path_distance_m
@@ -850,6 +884,13 @@ def integrate_field(
                 # lado dos boxes, sem disputar posicao, ate o fim do trecho.
                 car.overtaking = None
                 car.target_lateral_m = car.pit_merge_lateral_m
+            elif standing_start and car.distance_m < (
+                ASSUMED_START_STRAIGHT_M
+                + ASSUMED_START_STRAIGHT_SPREAD_M
+                * _driver_fraction(car.driver_id, "start")
+            ):
+                car.overtaking = None
+                car.target_lateral_m = car.lateral_m
             else:
                 car.pit_merge_lateral_m = None
                 car.pit_merge_until_m = None
@@ -862,6 +903,7 @@ def integrate_field(
                     usable,
                     aggression_by_id.get(car.driver_id, 1.0),
                     lap_length,
+                    _preferred_line_m(car.driver_id, car.distance_m, usable),
                 )
             # (2) move a lateral em direcao ao alvo, limitada pela velocidade
             # lateral, proporcional a velocidade atual do carro.
@@ -1426,6 +1468,7 @@ def _lane_decision(
     usable_m: float,
     aggression: float,
     lap_length_m: float,
+    home_m: float = 0.0,
 ) -> float:
     """Faixa lateral que o carro deve buscar neste passo.
 
@@ -1450,7 +1493,7 @@ def _lane_decision(
         )
         if done:
             car.overtaking = None
-            return _safe_center(car, by_distance, race_distance_m, usable_m, lap_length_m)
+            return _safe_center(car, by_distance, race_distance_m, usable_m, lap_length_m, home_m)
         gap = _signed_gap(car.distance_m, target.distance_m, lap_length_m)
         my_free = _ceiling_at(*ceilings[car.driver_id], target.distance_m)*car.speed_scale
         target_free = _ceiling_at(*ceilings[target.driver_id], target.distance_m)*target.speed_scale
@@ -1460,7 +1503,7 @@ def _lane_decision(
         if (gap > ASSUMED_PASS_ABORT_GAP_M
                 or (gap > clearance and my_free <= target_free)):
             car.overtaking = None
-            return _safe_center(car, by_distance, race_distance_m, usable_m, lap_length_m)
+            return _safe_center(car, by_distance, race_distance_m, usable_m, lap_length_m, home_m)
         side = 1.0 if car.lateral_m >= 0 else -1.0
         reach = car.width_m * (0.8 + 0.4 * aggression)
         candidate = max(-usable_m, min(usable_m, target.lateral_m + side * reach))
@@ -1469,10 +1512,10 @@ def _lane_decision(
 
     ahead = _nearest_ahead_same_lane(car, by_distance, race_distance_m, lap_length_m)
     if ahead is None:
-        return _safe_center(car, by_distance, race_distance_m, usable_m, lap_length_m)
+        return _safe_center(car, by_distance, race_distance_m, usable_m, lap_length_m, home_m)
     gap = _forward_gap(car.distance_m, ahead.distance_m, lap_length_m)
     if gap > ASSUMED_FOLLOW_TRIGGER_M:
-        return _safe_center(car, by_distance, race_distance_m, usable_m, lap_length_m)
+        return _safe_center(car, by_distance, race_distance_m, usable_m, lap_length_m, home_m)
     # O seguidor pode ter sido freado ate a velocidade do lider pela exclusao.
     # Seu teto efetivo em pista livre ainda revela se existe vantagem para passar.
     # Compare ambos na mesma posicao para nao criar vantagem apenas porque o
@@ -1510,8 +1553,9 @@ def _safe_center(
     race_distance_m: float,
     usable_m: float,
     lap_length_m: float,
+    home_m: float = 0.0,
 ) -> float:
-    """Alvo lateral mais proximo do centro sem invadir um carro emparelhado.
+    """Alvo lateral mais proximo de ``home_m`` (a linha do piloto) sem invadir um carro emparelhado.
 
     Um carro livre tende ao centro (``0``), mas se outro carro esta emparelhado
     longitudinalmente entre ele e o centro, parar junto a esse carro em vez de
@@ -1521,7 +1565,7 @@ def _safe_center(
     """
 
     min_gap = (car.width_m + ASSUMED_CAR_WIDTH_M) / 2.0 + ASSUMED_RUBBING_MARGIN_M
-    target = 0.0
+    target = home_m
     for other in by_distance:
         if other.driver_id == car.driver_id or other.retired:
             continue
@@ -1530,15 +1574,15 @@ def _safe_center(
         if not _side_by_side(car, other, lap_length_m):
             continue
         # Outro carro entre a posicao atual e o centro, do lado do movimento.
-        if car.lateral_m > 0 and other.lateral_m < car.lateral_m:
+        if car.lateral_m > home_m and other.lateral_m < car.lateral_m:
             target = max(target, other.lateral_m + min_gap)
-        elif car.lateral_m < 0 and other.lateral_m > car.lateral_m:
+        elif car.lateral_m < home_m and other.lateral_m > car.lateral_m:
             target = min(target, other.lateral_m - min_gap)
-    # Nao ultrapassa a borda nem volta para longe do centro alem de onde esta.
-    if car.lateral_m >= 0:
-        target = max(0.0, min(car.lateral_m, min(usable_m, target)))
+    # Nao ultrapassa a borda nem se afasta da linha alem de onde esta.
+    if car.lateral_m >= home_m:
+        target = max(home_m, min(car.lateral_m, min(usable_m, target)))
     else:
-        target = min(0.0, max(car.lateral_m, max(-usable_m, target)))
+        target = min(home_m, max(car.lateral_m, max(-usable_m, target)))
     return target
 
 
