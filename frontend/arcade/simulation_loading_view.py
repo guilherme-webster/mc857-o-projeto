@@ -22,6 +22,7 @@ from typing import Any
 import arcade
 
 from frontend.arcade import track_client
+from frontend.arcade.button_text import fit_button_text
 from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
 from frontend.arcade.configuration_state import SimulationPlan
 from frontend.arcade.drawing import draw_rounded_panel
@@ -581,6 +582,16 @@ class SimulationLoadingView(arcade.View):
             if text.width is None or abs(text.width - target_width) > 1e-6:
                 text.width = target_width
 
+    def _fit_label(self, text: arcade.Text, max_width: float, base_size: float) -> None:
+        """Reduz a fonte de ``text`` para caber em ``max_width`` (unidades de design).
+
+        Mesmo caminho de grid_view.py: ``fit_button_text`` mede em tamanho de design,
+        e o tamanho final vira o tamanho de design do texto.
+        """
+
+        fit_button_text(text, max_width, base_size)
+        self._label_sizes[text] = text.font_size
+
     def _draw_label(self, text: arcade.Text, x: float, y: float) -> None:
         """Desenha ``text`` em (x, y) de design, rasterizado na escala da janela.
 
@@ -628,7 +639,8 @@ class SimulationLoadingView(arcade.View):
         """Barra fina logo abaixo do status, com o progresso do plano."""
 
         left, bottom, height = 40, 60, 8
-        bar_w = width - 340  # mesma largura do texto de status
+        # Termina 20 px antes do botao "Assistir ao vivo" (x = width - 500), para nao cobri-lo.
+        bar_w = width - 560
         arcade.draw_lbwh_rectangle_filled(left, bottom, bar_w, height, (33, 42, 53))
         fill = ERROR_COLOR if self._error is not None else PRIMARY_TEXT_COLOR
         fraction = progress_fraction(self._progress)
@@ -870,17 +882,17 @@ class SimulationLoadingView(arcade.View):
         label = (
             "Abortar simulação" if self._error is None else "Voltar à configuração"
         )
-        self._draw_text(
+        text = self._text(
             "abort-label",
             label,
-            left + w / 2,
-            bottom + h / 2,
             PRIMARY_TEXT_COLOR,
             13,
             bold=True,
             anchor_x="center",
             anchor_y="center",
         )
+        self._fit_label(text, w - 16, 13)
+        self._draw_label(text, left + w / 2, bottom + h / 2)
         self._draw_watch_button(rects)
 
     def _draw_watch_button(self, rects) -> None:
@@ -906,17 +918,17 @@ class SimulationLoadingView(arcade.View):
             text_color = PRIMARY_TEXT_COLOR
             label = "Assistir ao vivo"
         _rounded(left, bottom, w, h, background, radius=6)
-        self._draw_text(
+        text = self._text(
             "watch-label",
             label,
-            left + w / 2,
-            bottom + h / 2,
             text_color,
             13,
             bold=True,
             anchor_x="center",
             anchor_y="center",
         )
+        self._fit_label(text, w - 16, 13)
+        self._draw_label(text, left + w / 2, bottom + h / 2)
 
 
 def _rounded(
