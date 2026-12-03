@@ -20,7 +20,11 @@ from frontend.arcade.configuration_state import (
     SessionConfiguration,
     WeatherSchedule,
 )
-from frontend.arcade.drawing import caret_visible, draw_rounded_panel
+from frontend.arcade.drawing import (
+    caret_visible,
+    draw_rounded_panel,
+    draw_rounded_rectangle,
+)
 from frontend.arcade.theme import (
     ACCENT_COLOR,
     BACKGROUND_COLOR,
@@ -45,7 +49,7 @@ if TYPE_CHECKING:
 # colunas 16..532.
 CANVAS_ORIGIN_X = 405
 DESIGN_SIZE = (1280, 720)
-TRACK_MAP_BOUNDS = (474, 66, 492, 374)
+TRACK_MAP_BOUNDS = (474, 80, 492, 360)
 SESSION_FIELD_BOUNDS = {
     "first_lap": (1030, 444, 290, 38),
     "last_lap": (1340, 444, 290, 38),
@@ -58,9 +62,12 @@ SESSION_STEPPER_BOUNDS = {
     for field, (left, bottom, width, height) in SESSION_FIELD_BOUNDS.items()
 }
 # Botoes de acao ficam no canto inferior direito da caixa de clima.
-RESET_BOUNDS = (1160, 32, 150, 40)
-CANCEL_BOUNDS = (1320, 32, 150, 40)
-SAVE_BOUNDS = (1480, 32, 150, 40)
+# Raio dos cantos dos botoes (+/-, paleta de clima e acoes). Limitado pela metade
+# da altura, como em ``draw_rounded_rectangle``.
+BUTTON_RADIUS = 14
+RESET_BOUNDS = (1160, 56, 150, 40)
+CANCEL_BOUNDS = (1320, 56, 150, 40)
+SAVE_BOUNDS = (1480, 56, 150, 40)
 # Caixa de clima: x 1010..1640 (centro 1325). Paleta (150+10+150+10+160 = 480 px)
 # e campos de volta (120+10+120 = 250 px) sao centralizados nesse eixo.
 WEATHER_PALETTE_BOUNDS = {
@@ -262,7 +269,7 @@ class RaceConfigurationView(arcade.View):
         )
         arcade.draw_texture_rect(self._logo, arcade.LBWH(450, 683, 50, 25))
         self._text("SIMULADOR DE CORRIDA", 524, 690, 15, SECONDARY_TEXT_COLOR)
-        self._text("Configuração da corrida", 450, 630, 32)
+        self._text("Configuração da corrida", 450, 630, 28)
 
     def _draw_stage_header(self) -> None:
         """Faixa da etapa: so as setas de navegacao e o nome do circuito, centralizados."""
@@ -305,7 +312,7 @@ class RaceConfigurationView(arcade.View):
             "Altere o número de voltas do circuito.",
             1030,
             512,
-            13,
+            11,
             SECONDARY_TEXT_COLOR,
         )
         labels = (
@@ -342,7 +349,7 @@ class RaceConfigurationView(arcade.View):
             for button_bounds, symbol in zip(
                 SESSION_STEPPER_BOUNDS[key], ("−", "+"), strict=True
             ):
-                self._panel(button_bounds, (26, 37, 50))
+                self._panel(button_bounds, (26, 37, 50), radius=BUTTON_RADIUS)
                 self._text(
                     symbol,
                     button_bounds[0] + button_bounds[2] / 2,
@@ -364,7 +371,7 @@ class RaceConfigurationView(arcade.View):
         arcade.draw_line(caret_x, y - half, caret_x, y + half, PRIMARY_TEXT_COLOR, 2)
 
     def _draw_track_summary(self) -> None:
-        self._panel((450, 16, 540, 516))
+        self._panel((450, 40, 540, 492))
         # Centro horizontal da caixa da pista (x de 450 a 990).
         # Sem o titulo "Resumo da pista", o nome ocupa o topo da caixa. O nome
         # encolhe ate caber em 500 unidades de design (a caixa tem 540).
@@ -406,10 +413,10 @@ class RaceConfigurationView(arcade.View):
                 ("Saída", (75, 142, 214)),
             )
         ):
-            # Legenda numa linha so, abaixo do mapa.
+            # Legenda numa linha so, abaixo do mapa e com folga da borda inferior.
             x = 474 + 110 * index
-            arcade.draw_circle_filled(x + 5, 45, 5, color)
-            self._text(label, x + 17, 42, 13, SECONDARY_TEXT_COLOR)
+            arcade.draw_circle_filled(x + 5, 60, 5, color, num_segments=32)
+            self._text(label, x + 17, 57, 13, SECONDARY_TEXT_COLOR)
 
     def _draw_weather_editor(self) -> None:
         """Clima por volta no painel de baixo, na mesma tela da sessao.
@@ -418,13 +425,13 @@ class RaceConfigurationView(arcade.View):
         antigo; a linha do tempo mostra os intervalos ja definidos.
         """
 
-        self._panel((1010, 16, 630, 404))
-        self._text("Clima por volta", 1030, 388, 20)
+        self._panel((1010, 40, 630, 380))
+        self._text("Clima por volta", 1030, 388, 17)
         self._text(
             "Escolha uma condição e arraste sobre a barra para pintar as voltas.",
             1030,
             364,
-            13,
+            11,
             SECONDARY_TEXT_COLOR,
         )
         for weather, bounds in WEATHER_PALETTE_BOUNDS.items():
@@ -434,6 +441,7 @@ class RaceConfigurationView(arcade.View):
                 bounds,
                 (53, 27, 36) if selected else (23, 33, 45),
                 ACCENT_COLOR if selected else (49, 65, 83),
+                radius=BUTTON_RADIUS,
             )
             arcade.draw_texture_rect(
                 self._weather_icons[weather],
@@ -466,11 +474,12 @@ class RaceConfigurationView(arcade.View):
                 anchor_x="center",
                 anchor_y="center",
             )
-        self._text(self._status, 1030, 220, 12, SECONDARY_TEXT_COLOR, width=580)
+        self._text(self._status, 1030, 220, 10, SECONDARY_TEXT_COLOR, width=580)
         # Resumo por condicao, abaixo da barra de pintura e a esquerda dos botoes
-        # Cancelar/Salvar (que comecam em x=1320). As linhas descem de 20 em 20.
+        # Cancelar/Salvar (que comecam em x=1320). As linhas descem de 16 em 16,
+        # para a ultima ficar acima da linha de botoes (que sobe para y=56).
         for index, line in enumerate(weather_breakdown(self.schedule)):
-            self._text(line, 1030, 130 - 20 * index, 13, SECONDARY_TEXT_COLOR, width=280)
+            self._text(line, 1030, 136 - 16 * index, 13, SECONDARY_TEXT_COLOR, width=280)
         left, bottom, width, height = WEATHER_TIMELINE_BOUNDS
         self._text("1", left, bottom - 20, 12, SECONDARY_TEXT_COLOR)
         self._text(
@@ -481,7 +490,18 @@ class RaceConfigurationView(arcade.View):
             SECONDARY_TEXT_COLOR,
             anchor_x="right",
         )
-        self._panel(WEATHER_TIMELINE_BOUNDS, (23, 33, 45))
+        # Trilho sem borda externa: o fundo tem a mesma geometria dos blocos
+        # coloridos (mesma folga e mesma tampa), entao nao ha duas caixas para
+        # alinhar. Os blocos cobrem o trilho inteiro, pois cada volta tem clima.
+        inset = 3
+        draw_rounded_rectangle(
+            left + inset,
+            bottom + inset,
+            width - 2 * inset,
+            height - 2 * inset,
+            (height - 2 * inset) / 2,
+            (23, 33, 45),
+        )
         for weather_range in self.schedule.ranges():
             segment_left = (
                 left
@@ -493,12 +513,11 @@ class RaceConfigurationView(arcade.View):
                 / self.schedule.total_laps
                 * (width - 6)
             )
-            arcade.draw_lbwh_rectangle_filled(
+            self._draw_timeline_block(
                 segment_left,
-                bottom + 3,
                 segment_width,
-                height - 6,
                 WEATHER_TIMELINE_COLORS[weather_range.weather],
+                WEATHER_TIMELINE_BOUNDS,
             )
         if self._weather_drag_start is not None and self._weather_drag_end is not None:
             first, last = sorted((self._weather_drag_start, self._weather_drag_end))
@@ -506,13 +525,47 @@ class RaceConfigurationView(arcade.View):
                 left + 3 + (first - 1) / self.schedule.total_laps * (width - 6)
             )
             preview_width = (last - first + 1) / self.schedule.total_laps * (width - 6)
-            arcade.draw_lbwh_rectangle_filled(
+            self._draw_timeline_block(
                 preview_left,
-                bottom + 3,
                 preview_width,
-                height - 6,
                 (*WEATHER_TIMELINE_COLORS[self.selected_weather], 190),
+                WEATHER_TIMELINE_BOUNDS,
             )
+
+    @staticmethod
+    def _draw_timeline_block(
+        x0: float,
+        span: float,
+        color: tuple[int, ...],
+        bounds: tuple[int, int, int, int],
+    ) -> None:
+        """Desenha um bloco da linha do tempo sem passar dos cantos arredondados.
+
+        O trilho tem cantos arredondados. Um retangulo de cantos retos, nas
+        pontas, sairia dessa curva. Por isso, nas pontas do trilho, o bloco
+        termina em uma tampa semicircular de raio igual a metade da altura
+        interna. O corpo retangular cobre o resto.
+        """
+
+        left, bottom, width, height = bounds
+        inset = 3  # folga entre o contorno e o bloco, a mesma usada pelo layout
+        inner_left = left + inset
+        inner_right = left + width - inset
+        inner_bottom = bottom + inset
+        inner_h = height - 2 * inset
+        radius = inner_h / 2
+        at_start = x0 <= inner_left + 0.5
+        at_end = x0 + span >= inner_right - 0.5
+        body_left = x0 + (radius if at_start else 0)
+        body_right = x0 + span - (radius if at_end else 0)
+        if body_right > body_left:
+            arcade.draw_lbwh_rectangle_filled(
+                body_left, inner_bottom, body_right - body_left, inner_h, color
+            )
+        if at_start:
+            arcade.draw_circle_filled(inner_left + radius, inner_bottom + radius, radius, color)
+        if at_end:
+            arcade.draw_circle_filled(inner_right - radius, inner_bottom + radius, radius, color)
 
     def _draw_weather_actions(self) -> None:
         """Cancelar e Salvar corrida, no canto inferior da caixa de clima."""
@@ -918,8 +971,9 @@ class RaceConfigurationView(arcade.View):
         bounds: tuple[int, int, int, int],
         fill: tuple[int, ...] = (20, 30, 42),
         border: tuple[int, ...] = (49, 65, 83),
+        radius: float = 8,
     ) -> None:
-        draw_rounded_panel(*bounds, 8, fill, border)
+        draw_rounded_panel(*bounds, radius, fill, border)
 
     def _button(
         self, bounds: tuple[int, int, int, int], label: str, *, primary: bool = False
@@ -928,6 +982,7 @@ class RaceConfigurationView(arcade.View):
             bounds,
             (204, 31, 42) if primary else (26, 37, 50),
             (239, 59, 72) if primary else (49, 65, 83),
+            radius=BUTTON_RADIUS,
         )
         left, bottom, width, height = bounds
         self._text(
