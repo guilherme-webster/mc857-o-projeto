@@ -47,6 +47,15 @@ from frontend.arcade.configuration_state import (
     parse_optional_seed,
 )
 from frontend.arcade.drawing import caret_visible
+from frontend.arcade.menu_decor import (
+    draw_backdrop,
+    draw_icon,
+    draw_preview_background,
+    draw_shadow,
+    draw_sharp_image,
+    draw_slash,
+    rounded_points,
+)
 from frontend.arcade.race_launcher import (
     HttpRaceClient,
     LaunchedRace,
@@ -56,41 +65,43 @@ from frontend.arcade.race_launcher import (
 )
 from frontend.arcade.theme import (
     ACCENT_COLOR,
-    BACKGROUND_COLOR,
     ERROR_COLOR,
+    MENU_BACKGROUND_COLOR,
     PANEL_BORDER_COLOR,
     PANEL_COLOR,
+    PREVIEW_BACKGROUND_COLOR,
     PRIMARY_TEXT_COLOR,
     SECONDARY_TEXT_COLOR,
     SUCCESS_COLOR,
 )
 from frontend.arcade.track_client import fetch_track, fetch_tracks
-from frontend.arcade.track_preview import TrackPreviewGeometry, fit_track_preview
+from frontend.arcade.track_map import TrackMap
+from frontend.arcade.track_thumbnails import TrackThumbnails
 
-RULES_PANEL_BOUNDS = (28, 165, 544, 411)
-TRACK_CARD_BOUNDS = (586, 45, 666, 531)
-SCHEDULER_BOUNDS = (600, 60, 638, 449)
-TRACK_PREVIEW_BOUNDS = (614, 100, 320, 228)
-NAME_INPUT_BOUNDS = (230, 476, 322, 32)
-SEED_INPUT_BOUNDS = (232, 177, 320, 30)
-PREVIOUS_TRACK_BOUNDS = (614, 396, 34, 31)
-NEXT_TRACK_BOUNDS = (900, 396, 34, 31)
-TOGGLE_TRACK_BOUNDS = (956, 286, 268, 42)
-REMOVE_TRACK_BOUNDS = (956, 224, 268, 42)
-AUTOMATIC_BOUNDS = (956, 162, 268, 42)
-# Abaixo do painel de regras, que termina em y=165. A base do botao de baixo
-# alinha com a base do scheduler de pistas (y=60).
-DRIVERS_BOUNDS = (28, 110, 288, 42)
-SAVED_TOURNAMENTS_BOUNDS = (28, 60, 288, 42)
+RULES_PANEL_BOUNDS = (42, 38, 522, 510)
+TRACK_CARD_BOUNDS = (585, 100, 671, 448)
+SCHEDULER_BOUNDS = TRACK_CARD_BOUNDS
+TRACK_PREVIEW_BOUNDS = (611, 134, 364, 264)
+NAME_INPUT_BOUNDS = (268, 451, 272, 34)
+SEED_INPUT_BOUNDS = (268, 157, 152, 34)
+NEW_SEED_BOUNDS = (428, 157, 112, 34)
+TRACK_GRID_BOUNDS = (1030, 424, 38, 38)
+PREVIOUS_TRACK_BOUNDS = (1076, 424, 38, 38)
+NEXT_TRACK_BOUNDS = (1198, 424, 38, 38)
+TOGGLE_TRACK_BOUNDS = (994, 204, 242, 42)
+AUTOMATIC_BOUNDS = (994, 156, 242, 42)
+# Lado a lado na base do painel de regras.
+DRIVERS_BOUNDS = (66, 60, 232, 48)
+SAVED_TOURNAMENTS_BOUNDS = (308, 60, 232, 48)
 CONFIGURE_TRACK_BOUNDS = TRACK_PREVIEW_BOUNDS
-CONFIRM_SERIES_BOUNDS = (956, 100, 268, 42)
-SCORING_BOUNDS = (232, 429, 320, 34)
-STAGES_DECREASE_BOUNDS = (232, 387, 28, 34)
-STAGES_INCREASE_BOUNDS = (326, 387, 28, 34)
-LAPS_BOUNDS = (232, 345, 320, 34)
-WEATHER_BOUNDS = (232, 303, 320, 34)
-REPEATS_BOUNDS = (232, 261, 44, 25)
-TIEBREAK_BOUNDS = (232, 219, 320, 34)
+CONFIRM_SERIES_BOUNDS = (898, 30, 358, 52)
+SCORING_BOUNDS = (268, 409, 272, 34)
+STAGES_DECREASE_BOUNDS = (268, 367, 40, 34)
+STAGES_INCREASE_BOUNDS = (360, 367, 40, 34)
+LAPS_BOUNDS = (268, 325, 272, 34)
+WEATHER_BOUNDS = (268, 283, 272, 34)
+REPEATS_BOUNDS = (268, 244, 52, 28)
+TIEBREAK_BOUNDS = (268, 199, 272, 34)
 # Altura de cada opcao na lista suspensa das regras.
 OPTION_HEIGHT = 30
 # Modos do campo "Voltas padrao": o texto da opcao "Customizavel" e so o rotulo.
@@ -118,8 +129,8 @@ _NAME_EDIT_KEYS = (
     arcade.key.HOME,
     arcade.key.END,
 )
-SEQUENCE_ROW_BOUNDS = tuple((956, 440 - 37 * index, 268, 37) for index in range(3))
-SEQUENCE_SCROLL_BOUNDS = (1228, 366, 4, 111)
+SEQUENCE_ROW_BOUNDS = tuple((994, 338 - 41 * index, 242, 40) for index in range(3))
+SEQUENCE_SCROLL_BOUNDS = (1241, 256, 4, 122)
 LOGO_PATH = Path(__file__).with_name("assets") / "f1-logo.png"
 # Preferred size of the desktop window. It is only the starting point: the
 # window is resizable and starts smaller when the screen cannot hold it.
@@ -171,8 +182,16 @@ class ParametersView(UIView):
         self._track_loader = track_loader
         self._catalog_results: SimpleQueue[tuple[str, object]] = SimpleQueue()
         self._preview_results: SimpleQueue[tuple[str, str, object]] = SimpleQueue()
-        self._preview: TrackPreviewGeometry | None = None
+        self._preview: TrackMap | None = None
+        # Mapas ja montados e pedidos em andamento, por circuito: as pistas
+        # vizinhas sao buscadas antes, para a troca nao piscar "Carregando".
+        self._preview_cache: dict[str, TrackMap] = {}
+        self._preview_pending: set[str] = set()
+        # Miniaturas da grade, montadas aos poucos enquanto esta tela esta aberta.
+        self._thumbnails: TrackThumbnails | None = None
         self._preview_error: str | None = None
+        # Ultima posicao do ponteiro, em unidades de design (hover da sequencia).
+        self._pointer: tuple[float, float] = (-1.0, -1.0)
         self._catalog_loading = False
         self._tracks: tuple[dict, ...] = ()
         self._selected_track_index = 0
@@ -232,6 +251,7 @@ class ParametersView(UIView):
         # Cursor comeca no fim do nome padrao.
         self._name_caret = len(TournamentRules().name)
         self._name_shift = 0.0
+        self._seed_shift = 0.0
         self._name_blink = 0.0
         self._name_hold: int | None = None
         self._name_hold_time = 0.0
@@ -286,14 +306,13 @@ class ParametersView(UIView):
         )
         self.tournament_seed_input.visible = False
         self.tournament_seed_input.move(-100_000, -100_000)
-        self._logo_texture = arcade.load_texture(LOGO_PATH)
         self._status_text = arcade.Text(
             self._status_message,
-            956,
-            81,
+            590,
+            68,
             self._status_color,
             10,
-            width=268,
+            width=290,
             multiline=True,
         )
         weather_control = self._controls["weather_summary"]
@@ -354,6 +373,8 @@ class ParametersView(UIView):
             outcome, payload = self._catalog_results.get_nowait()
         except Empty:
             self._accept_track_preview()
+            if self._thumbnails is not None:
+                self._thumbnails.step()
             return
         self._catalog_loading = False
         if outcome == "error":
@@ -407,6 +428,7 @@ class ParametersView(UIView):
                     SUCCESS_COLOR,
                 )
                 self._load_track_preview()
+                self._thumbnails = TrackThumbnails(tracks, self._track_loader)
                 return
         self._set_status(
             f"Não foi possível listar as pistas ({self._catalog_error}). Clique em tentar novamente.",
@@ -414,14 +436,28 @@ class ParametersView(UIView):
         )
 
     def _load_track_preview(self) -> None:
-        """Load only the highlighted circuit; stale worker responses are ignored."""
+        """Show the highlighted circuit, reusing and prefetching geometry."""
 
         track = self.selected_track
         self._preview = None
         self._preview_error = None
         if track is None:
             return
-        circuit_id = track["circuit_id"]
+        self._preview = self._preview_cache.get(track["circuit_id"])
+        self._request_preview(track["circuit_id"])
+        self._prefetch_neighbors()
+
+    def _prefetch_neighbors(self) -> None:
+        for step in (1, -1, 2, -2):
+            index = (self._selected_track_index + step) % len(self._tracks)
+            self._request_preview(self._tracks[index]["circuit_id"])
+
+    def _request_preview(self, circuit_id: str) -> None:
+        """Fetch one circuit in background unless cached or already requested."""
+
+        if circuit_id in self._preview_cache or circuit_id in self._preview_pending:
+            return
+        self._preview_pending.add(circuit_id)
 
         def load() -> None:
             try:
@@ -434,28 +470,31 @@ class ParametersView(UIView):
         Thread(target=load, name="tournament-track-preview", daemon=True).start()
 
     def _accept_track_preview(self) -> None:
-        """Only the current selection may replace the geometry on screen."""
+        """Cache every geometry; only the current selection reaches the screen."""
 
         while True:
             try:
                 circuit_id, outcome, payload = self._preview_results.get_nowait()
             except Empty:
                 return
-            if (
-                self.selected_track is None
-                or circuit_id != self.selected_track["circuit_id"]
-            ):
-                continue
+            self._preview_pending.discard(circuit_id)
+            selected = (
+                self.selected_track is not None
+                and circuit_id == self.selected_track["circuit_id"]
+            )
             if outcome == "error":
-                self._preview_error = str(payload)
+                if selected:
+                    self._preview_error = str(payload)
                 continue
             try:
-                left, bottom, width, height = TRACK_PREVIEW_BOUNDS
-                self._preview = fit_track_preview(
-                    payload, (left, bottom + 30, width, height - 30), padding=20
-                )
+                preview = TrackMap(payload, TRACK_PREVIEW_BOUNDS, padding=16)
             except ValueError as error:
-                self._preview_error = str(error)
+                if selected:
+                    self._preview_error = str(error)
+                continue
+            self._preview_cache[circuit_id] = preview
+            if selected:
+                self._preview = preview
 
     def _change_track(self, step: int) -> None:
         """Move the selection through the complete catalog, wrapping at ends."""
@@ -475,6 +514,22 @@ class ParametersView(UIView):
             self.laps_input.text = str(self.configuration.laps)
             self._update_weather_summary()
             self._load_track_preview()
+
+    def select_track(self, index: int) -> None:
+        """Destaque a pista de posicao ``index`` no catalogo."""
+
+        self._change_track(index - self._selected_track_index)
+
+    def open_track_grid(self) -> None:
+        """Abra a grade com todas as pistas; ela volta para esta tela."""
+
+        from frontend.arcade.track_grid_view import TrackGridView
+
+        if self._thumbnails is None:
+            self._thumbnails = TrackThumbnails(self._tracks, self._track_loader)
+        self.window.show_view(
+            TrackGridView(self, self._thumbnails, self._selected_track_index)
+        )
 
     def toggle_selected_track(self) -> None:
         """Inclua/remova a pista atual sem alterar as demais configurações."""
@@ -519,8 +574,30 @@ class ParametersView(UIView):
             f"{track['name']} removida da sequência.", SECONDARY_TEXT_COLOR
         )
 
+    def remove_sequence_stage(self, index: int) -> None:
+        """Remova a etapa de posicao ``index`` (o "X" da linha da sequencia)."""
+
+        circuit_id = self._selected_track_ids.pop(index)
+        self._sequence_scroll_index = min(
+            self._sequence_scroll_index, self._max_sequence_scroll()
+        )
+        name = next(t["name"] for t in self._tracks if t["circuit_id"] == circuit_id)
+        self._set_status(f"{name} removida da sequência.", SECONDARY_TEXT_COLOR)
+
+    def _on_remove_mark(self, index: int, x: float, y: float) -> bool:
+        """Se o ponteiro esta sobre o "X" da etapa ``index``."""
+
+        left, bottom, width, height = SEQUENCE_ROW_BOUNDS[
+            index - self._sequence_scroll_index
+        ]
+        return self._contains((left + width - 34, bottom, 34, height), x, y)
+
     def generate_automatic_sequence(self) -> None:
-        """Build a reproducible order controlled by the visible tournament seed."""
+        """Sorteie uma ordem nova a cada chamada, sem tocar na seed do torneio.
+
+        A ordem nao depende da seed visivel: ela fica registrada nas proprias
+        etapas do torneio.
+        """
 
         if not self._tracks:
             self._set_status("Aguarde o catálogo de pistas carregar.", ERROR_COLOR)
@@ -533,15 +610,22 @@ class ParametersView(UIView):
         if not self._store_current_form_configuration():
             return
         try:
-            seed = self._tournament_seed()
-            self._selected_track_ids = list(
-                automatic_track_order(
-                    tuple(track["circuit_id"] for track in self._tracks),
-                    self.rules.total_stages,
-                    seed,
-                    allow_repeats=self.rules.allow_repeats,
+            circuit_ids = tuple(track["circuit_id"] for track in self._tracks)
+
+            # Ordens diferentes podem coincidir (poucas etapas): tenta algumas
+            # vezes ate mudar.
+            for _ in range(50):
+                order = list(
+                    automatic_track_order(
+                        circuit_ids,
+                        self.rules.total_stages,
+                        generate_seed(),
+                        allow_repeats=self.rules.allow_repeats,
+                    )
                 )
-            )
+                if order != self._selected_track_ids:
+                    break
+            self._selected_track_ids = order
         except ConfigurationFormError as error:
             self._set_status(str(error), ERROR_COLOR)
             return
@@ -961,6 +1045,8 @@ class ParametersView(UIView):
         )
         self.configuration = self._track_configurations[circuit_id]
         self.laps_input.text = str(self.configuration.laps)
+        # Sem isto, ao voltar a previa mostraria a pista destacada antes.
+        self._load_track_preview()
         self.open_track_configuration(stage_index)
 
     def restore_tournament_defaults(self) -> None:
@@ -1035,7 +1121,7 @@ class ParametersView(UIView):
         super().on_show_view()
         # The window may have been resized while another view was shown.
         self._sync_screen_camera()
-        arcade.set_background_color(BACKGROUND_COLOR)
+        arcade.set_background_color(MENU_BACKGROUND_COLOR)
         self._load_track_catalog()
 
     def on_resize(self, width: int, height: int) -> None:
@@ -1140,23 +1226,23 @@ class ParametersView(UIView):
     def on_draw_before_ui(self) -> None:
         """Draw the track-selection screen before hidden controller widgets."""
 
-        arcade.draw_lbwh_rectangle_filled(0, 0, 1280, 720, BACKGROUND_COLOR)
-        arcade.draw_lbwh_rectangle_filled(0, 674, 1280, 46, (12, 17, 24))
-        arcade.draw_line(0, 674, 1280, 674, PANEL_BORDER_COLOR, 1)
-        arcade.draw_texture_rect(
-            self._logo_texture,
-            arcade.LBWH(16, 688, 40, 19),
+        arcade.draw_lbwh_rectangle_filled(0, 0, 1280, 720, MENU_BACKGROUND_COLOR)
+        arcade.draw_lbwh_rectangle_filled(0, 650, 1280, 70, (12, 17, 24))
+        draw_backdrop(650)
+        arcade.draw_line(0, 650, 1280, 650, (*ACCENT_COLOR, 150), 1)
+        draw_sharp_image(LOGO_PATH, 34, 671, 60, 28)
+        arcade.draw_line(116, 668, 116, 702, (*ACCENT_COLOR, 190), 1.5)
+        self._draw_rounded_panel(
+            *RULES_PANEL_BOUNDS, 14, (19, 27, 37), PANEL_BORDER_COLOR
         )
         self._draw_rounded_panel(
-            *RULES_PANEL_BOUNDS, 8, (19, 27, 37), PANEL_BORDER_COLOR
+            *TRACK_CARD_BOUNDS, 14, (19, 27, 37), PANEL_BORDER_COLOR
         )
-        self._draw_rounded_panel(
-            *TRACK_CARD_BOUNDS, 8, (19, 27, 37), PANEL_BORDER_COLOR
-        )
-        self._draw_rounded_panel(*SCHEDULER_BOUNDS, 8, (20, 28, 38), PANEL_BORDER_COLOR)
+        draw_slash(66, 516)
+        draw_slash(608, 516)
+        arcade.draw_line(612, 486, 1230, 486, PANEL_BORDER_COLOR, 1)
         self._draw_rule_controls()
         self._draw_selection_button()
-        self._draw_remove_button()
         self._draw_automatic_button()
         self._draw_drivers_button()
         self._draw_saved_tournaments_button()
@@ -1167,11 +1253,11 @@ class ParametersView(UIView):
         self._draw_open_dropdown()
         self._native_text(
             self._status_message,
-            956,
-            81,
+            590,
+            68,
             self._status_color,
             10,
-            width=268,
+            width=290,
             multiline=True,
         ).draw()
 
@@ -1179,6 +1265,7 @@ class ParametersView(UIView):
         """Provide hover feedback for the selected track action."""
 
         x, y = self._logical_pointer(x, y)
+        self._pointer = (x, y)
         self._configure_hovered = self.selected_track is not None and self._contains(
             CONFIGURE_TRACK_BOUNDS, x, y
         )
@@ -1189,18 +1276,20 @@ class ParametersView(UIView):
         x, y = self._logical_pointer(x, y)
         if button == arcade.MOUSE_BUTTON_LEFT:
             was_editing = self._editing_name
+            was_editing_seed = self._editing_seed
             self._editing_name = self._contains(NAME_INPUT_BOUNDS, x, y)
-            if self._editing_name:
+            self._editing_seed = self._contains(SEED_INPUT_BOUNDS, x, y)
+            if self._editing_name or self._editing_seed:
                 # Ao ganhar o foco, o cursor vai para o fim do texto; cliques com o
                 # campo ja em edicao posicionam o cursor no ponto clicado.
+                focused = was_editing if self._editing_name else was_editing_seed
                 self._name_caret = (
                     self._name_index_at(x)
-                    if was_editing
-                    else len(self.tournament_name_input.text)
+                    if focused
+                    else len(self._text_field()[0].text)
                 )
                 self._name_blink = 0.0
                 self._name_hold = None
-            self._editing_seed = self._contains(SEED_INPUT_BOUNDS, x, y)
             self._editing_laps = self._contains(LAPS_BOUNDS, x, y)
         if button == arcade.MOUSE_BUTTON_LEFT and self.selected_track is not None:
             self._configure_pressed = self._contains(CONFIGURE_TRACK_BOUNDS, x, y)
@@ -1227,6 +1316,8 @@ class ParametersView(UIView):
                 circuit_id = self._selected_track_ids.pop(source_index)
                 self._selected_track_ids.insert(target_index, circuit_id)
                 self._set_status("Ordem das etapas atualizada.", SUCCESS_COLOR)
+            elif source_index is not None and self._on_remove_mark(target_index, x, y):
+                self.remove_sequence_stage(target_index)
             else:
                 circuit_id = self._selected_track_ids[target_index]
                 self._selected_track_index = next(
@@ -1264,6 +1355,9 @@ class ParametersView(UIView):
         if self._contains(REPEATS_BOUNDS, x, y):
             self._update_rules(allow_repeats=not self.rules.allow_repeats)
             return
+        if self._tracks and self._contains(TRACK_GRID_BOUNDS, x, y):
+            self.open_track_grid()
+            return
         if self._contains(PREVIOUS_TRACK_BOUNDS, x, y):
             self._change_track(-1)
             return
@@ -1273,8 +1367,9 @@ class ParametersView(UIView):
         if self._contains(TOGGLE_TRACK_BOUNDS, x, y):
             self.toggle_selected_track()
             return
-        if self._contains(REMOVE_TRACK_BOUNDS, x, y):
-            self.remove_selected_track()
+        if self._contains(NEW_SEED_BOUNDS, x, y):
+            self.tournament_seed_input.text = str(generate_seed())
+            self._set_status("Nova semente gerada.", SUCCESS_COLOR)
             return
         if self._contains(AUTOMATIC_BOUNDS, x, y):
             self._update_rules(generation_mode="Automática")
@@ -1302,7 +1397,7 @@ class ParametersView(UIView):
         """Scroll the sequence one stage at a time within its visible area."""
 
         x, y = self._logical_pointer(x, y)
-        if 956 <= x <= 1232 and 346 <= y <= 477:
+        if 994 <= x <= 1245 and 256 <= y <= 378:
             self._sequence_scroll_index = min(
                 self._max_sequence_scroll(),
                 max(0, self._sequence_scroll_index - int(scroll_y)),
@@ -1318,17 +1413,28 @@ class ParametersView(UIView):
     def _name_px(self, text: str) -> float:
         """Largura em pixels da janela de ``text`` na fonte do campo do nome."""
 
+        if not text:
+            # O texto vazio do pyglet pode devolver a largura medida antes.
+            return 0.0
         measure = self._name_measure
         measure.font_size = _NAME_FONT_SIZE * self._canvas_fit().scale
         measure.text = text
         return measure.content_width
 
+    def _text_field(self):
+        """``(campo, limites, rolagem)`` do campo de texto em edicao (nome ou semente)."""
+
+        if self._editing_seed:
+            return self.tournament_seed_input, SEED_INPUT_BOUNDS, self._seed_shift
+        return self.tournament_name_input, NAME_INPUT_BOUNDS, self._name_shift
+
     def _name_index_at(self, x: float) -> int:
-        """Indice do cursor mais proximo de ``x`` (unidades de design) no texto do nome."""
+        """Indice do cursor mais proximo de ``x`` (unidades de design) no campo focado."""
 
         fit = self._canvas_fit()
-        target = (x - NAME_INPUT_BOUNDS[0] - _NAME_TEXT_PAD) * fit.scale + self._name_shift
-        text = self.tournament_name_input.text
+        field, bounds, shift = self._text_field()
+        target = (x - bounds[0] - _NAME_TEXT_PAD) * fit.scale + shift
+        text = field.text
         best, best_distance = 0, float("inf")
         for index in range(len(text) + 1):
             distance = abs(self._name_px(text[:index]) - target)
@@ -1337,9 +1443,10 @@ class ParametersView(UIView):
         return best
 
     def _name_edit(self, symbol: int) -> None:
-        """Aplica uma tecla de edicao no texto do nome, na posicao do cursor."""
+        """Aplica uma tecla de edicao no campo focado, na posicao do cursor."""
 
-        text = self.tournament_name_input.text
+        field = self._text_field()[0]
+        text = field.text
         caret = min(self._name_caret, len(text))
         if symbol == arcade.key.BACKSPACE and caret > 0:
             text = text[: caret - 1] + text[caret:]
@@ -1354,7 +1461,7 @@ class ParametersView(UIView):
             caret = 0
         elif symbol == arcade.key.END:
             caret = len(text)
-        self.tournament_name_input.text = text
+        field.text = text
         self._name_caret = caret
         self._name_blink = 0.0
 
@@ -1363,7 +1470,7 @@ class ParametersView(UIView):
 
         self._name_blink += delta_time
         self._name_clock += delta_time
-        if self._name_hold is None or not self._editing_name:
+        if self._name_hold is None or not (self._editing_name or self._editing_seed):
             return
         if self._name_clock - self._name_last_event > _NAME_HOLD_TIMEOUT:
             self._name_hold = None
@@ -1377,34 +1484,47 @@ class ParametersView(UIView):
             )
             self._name_next_repeat += self._name_interval
 
-    def _draw_name_field(self, left: float, bottom: float, width: float, height: float) -> None:
-        """Texto do nome com cursor piscando; o texto rola para o cursor ficar visivel.
+    def _draw_name_field(
+        self, left: float, bottom: float, width: float, height: float, *, seed: bool = False
+    ) -> None:
+        """Texto do nome (ou da semente) com cursor piscando; o texto rola para o cursor ficar visivel.
 
         O desenho e adiado (como os textos da tela) e recortado a caixa, entao o
         comeco do texto some pela borda esquerda quando ele passa da caixa.
         """
 
         fit = self._canvas_fit()
-        text = self.tournament_name_input.text
-        self._name_caret = min(self._name_caret, len(text))
+        field = self.tournament_seed_input if seed else self.tournament_name_input
+        editing = self._editing_seed if seed else self._editing_name
+        text = field.text
+        color = PRIMARY_TEXT_COLOR
+        if seed and not text and not editing:
+            text, color = "Automática", SECONDARY_TEXT_COLOR
+        caret = min(self._name_caret, len(text)) if editing else 0
+        if editing:
+            self._name_caret = caret
         field_px = (width - 2 * _NAME_TEXT_PAD) * fit.scale
-        caret_px = self._name_px(text[: self._name_caret])
+        caret_px = self._name_px(text[:caret])
         full_px = self._name_px(text)
-        shift = self._name_shift
+        shift = self._seed_shift if seed else self._name_shift
         if caret_px - shift > field_px:
             shift = caret_px - field_px
         if caret_px - shift < 0:
             shift = caret_px
         shift = min(max(0.0, shift), max(0.0, full_px - field_px))
-        self._name_shift = shift
+        if seed:
+            self._seed_shift = shift
+        else:
+            self._name_shift = shift
         px, py = fit.to_window(left + _NAME_TEXT_PAD, bottom + height / 2)
-        blink_on = self._editing_name and (self._name_blink % 1.0) < 0.55
+        blink_on = editing and (self._name_blink % 1.0) < 0.55
         span = 8 * fit.scale
 
         def draw() -> None:
             label = self._name_label
             label.font_size = _NAME_FONT_SIZE * fit.scale
             label.text = text
+            label.color = color
             label.x, label.y = px - shift, py
             # O recorte da caixa se soma ao recorte ativo, sem sair dele.
             previous = self.window.ctx.scissor
@@ -1436,7 +1556,11 @@ class ParametersView(UIView):
             self._name_caret = caret + len(chunk)
             self._name_blink = 0.0
         elif self._editing_seed and text.isprintable():
-            self.tournament_seed_input.text += text
+            current = self.tournament_seed_input.text
+            caret = min(self._name_caret, len(current))
+            self.tournament_seed_input.text = current[:caret] + text + current[caret:]
+            self._name_caret = caret + len(text)
+            self._name_blink = 0.0
         elif self._editing_laps and self._custom_laps is not None and text.isdigit():
             # Primeiro digito apos abrir o campo substitui o valor atual.
             base = "" if self._laps_replace_on_type else self._custom_laps
@@ -1455,12 +1579,14 @@ class ParametersView(UIView):
                 self.window, symbol, modifiers, self.tournament_seed_input.text
             )
             if pasted is not None:
-                self.tournament_seed_input.text = pasted.text
+                if pasted.text != self.tournament_seed_input.text:
+                    self.tournament_seed_input.text = pasted.text
+                    self._name_caret = len(pasted.text)
                 self._set_status(
                     pasted.message, SUCCESS_COLOR if pasted.ok else ERROR_COLOR
                 )
                 return
-        if self._editing_name and symbol in _NAME_EDIT_KEYS:
+        if (self._editing_name or self._editing_seed) and symbol in _NAME_EDIT_KEYS:
             # Repeticoes do SO chegam como novos eventos da mesma tecla: elas so
             # atualizam o instante do evento; a repeticao propria cuida do resto.
             if symbol == self._name_hold:
@@ -1473,9 +1599,7 @@ class ParametersView(UIView):
             self._name_interval = _NAME_REPEAT_START
             self._name_edit(symbol)
             return
-        if symbol == arcade.key.BACKSPACE and self._editing_seed:
-            self.tournament_seed_input.text = self.tournament_seed_input.text[:-1]
-        elif (
+        if (
             symbol == arcade.key.BACKSPACE
             and self._editing_laps
             and self._custom_laps is not None
@@ -1803,103 +1927,61 @@ class ParametersView(UIView):
         self._update_weather_summary()
         self._set_status(f"Clima padrão: {mode}, {detail}.", SUCCESS_COLOR)
 
+    def _draw_button(
+        self,
+        bounds: tuple[int, int, int, int],
+        label: str,
+        icon: str,
+        *,
+        primary: bool = False,
+        size: int = 11,
+    ) -> None:
+        """Botao com sombra, icone e rotulo centralizados em conjunto."""
+
+        left, bottom, width, height = bounds
+        fill, border = (
+            ((203, 27, 43), (236, 50, 65))
+            if primary
+            else ((26, 36, 48), PANEL_BORDER_COLOR)
+        )
+        self._draw_rounded_panel(left, bottom, width, height, 9, fill, border)
+        scale = self._canvas_fit().scale
+        text_width = min(
+            self._name_px(label) / scale * size / _NAME_FONT_SIZE, width - 44
+        )
+        start = left + (width - text_width - 24) / 2
+        draw_icon(icon, start + 7, bottom + height / 2, PRIMARY_TEXT_COLOR)
+        self._native_text(
+            label,
+            start + 24 + text_width / 2,
+            bottom + height / 2,
+            PRIMARY_TEXT_COLOR,
+            size,
+            fit_width=width - 32,
+            anchor_x="center",
+            anchor_y="center",
+        ).draw()
+
     def _draw_selection_button(self) -> None:
         """Show whether the highlighted circuit participates in the sequence."""
 
-        left, bottom, width, height = TOGGLE_TRACK_BOUNDS
-        self._draw_rounded_panel(
-            left, bottom, width, height, 8, (203, 27, 43), (236, 50, 65)
+        self._draw_button(
+            TOGGLE_TRACK_BOUNDS, "Adicionar à sequência", "plus", primary=True
         )
-        self._native_text(
-            "Adicionar à sequência",
-            left + width / 2,
-            bottom + height / 2,
-            PRIMARY_TEXT_COLOR,
-            11,
-            fit_width=width,
-            anchor_x="center",
-            anchor_y="center",
-        ).draw()
 
-    def _draw_remove_button(self) -> None:
-        left, bottom, width, height = REMOVE_TRACK_BOUNDS
-        self._draw_rounded_panel(
-            left, bottom, width, height, 8, (26, 36, 48), PANEL_BORDER_COLOR
-        )
-        self._native_text(
-            "Remover da sequência",
-            left + width / 2,
-            bottom + height / 2,
-            PRIMARY_TEXT_COLOR,
-            11,
-            fit_width=width,
-            anchor_x="center",
-            anchor_y="center",
-        ).draw()
+    def _draw_new_seed_button(self) -> None:
+        self._draw_button(NEW_SEED_BOUNDS, "Nova semente", "shuffle", size=8)
 
     def _draw_automatic_button(self) -> None:
-        left, bottom, width, height = AUTOMATIC_BOUNDS
-        self._draw_rounded_panel(
-            left, bottom, width, height, 8, (26, 36, 48), PANEL_BORDER_COLOR
+        self._draw_button(
+            AUTOMATIC_BOUNDS, "Gerar sequência automática", "shuffle", size=10
         )
-        self._native_text(
-            "*  Gerar sequência automática",
-            left + width / 2,
-            bottom + height / 2,
-            PRIMARY_TEXT_COLOR,
-            11,
-            fit_width=width,
-            anchor_x="center",
-            anchor_y="center",
-        ).draw()
 
     def _draw_drivers_button(self) -> None:
-        left, bottom, width, height = DRIVERS_BOUNDS
-        self._draw_rounded_panel(
-            left, bottom, width, height, 8, (26, 36, 48), PANEL_BORDER_COLOR
-        )
-        self._native_text(
-            "Pilotos e grid",
-            left + width / 2,
-            bottom + height / 2,
-            PRIMARY_TEXT_COLOR,
-            11,
-            fit_width=width,
-            anchor_x="center",
-            anchor_y="center",
-        ).draw()
-        self._native_text(
-            "Configurações do grid e dos pilotos",
-            left + width + 14,
-            bottom + height / 2,
-            SECONDARY_TEXT_COLOR,
-            9,
-            anchor_y="center",
-        ).draw()
+        self._draw_button(DRIVERS_BOUNDS, "Pilotos e grid", "car")
 
     def _draw_saved_tournaments_button(self) -> None:
-        left, bottom, width, height = SAVED_TOURNAMENTS_BOUNDS
-        self._draw_rounded_panel(
-            left, bottom, width, height, 8, (26, 36, 48), PANEL_BORDER_COLOR
-        )
-        self._native_text(
-            "Simulações Salvas",
-            left + width / 2,
-            bottom + height / 2,
-            PRIMARY_TEXT_COLOR,
-            11,
-            fit_width=width,
-            anchor_x="center",
-            anchor_y="center",
-        ).draw()
-        self._native_text(
-            "Carregar simulação anterior",
-            left + width + 14,
-            bottom + height / 2,
-            SECONDARY_TEXT_COLOR,
-            9,
-            anchor_y="center",
-        ).draw()
+        self._draw_button(SAVED_TOURNAMENTS_BOUNDS, "Simulações Salvas", "disk")
 
     def open_saved_tournaments(self) -> None:
         """Abra a lista de torneios salvos; "Voltar" retorna a esta tela."""
@@ -1918,21 +2000,9 @@ class ParametersView(UIView):
     def _draw_confirmation_button(self) -> None:
         """Offer a visible action to finalize the chosen order."""
 
-        for bounds, label, fill, border in (
-            (CONFIRM_SERIES_BOUNDS, "Confirmar torneio", (203, 27, 43), (236, 50, 65)),
-        ):
-            left, bottom, width, height = bounds
-            self._draw_rounded_panel(left, bottom, width, height, 8, fill, border)
-            self._native_text(
-                label,
-                left + width / 2,
-                bottom + height / 2,
-                PRIMARY_TEXT_COLOR,
-                11,
-                fit_width=width,
-                anchor_x="center",
-                anchor_y="center",
-            ).draw()
+        self._draw_button(
+            CONFIRM_SERIES_BOUNDS, "Confirmar torneio", "check", primary=True, size=12
+        )
 
     def _draw_track_navigation(self) -> None:
         """Draw previous/next controls for all backend catalog entries."""
@@ -1953,10 +2023,15 @@ class ParametersView(UIView):
                 anchor_x="center",
                 anchor_y="center",
             ).draw()
+        left, bottom, width, height = TRACK_GRID_BOUNDS
+        self._draw_rounded_panel(
+            left, bottom, width, height, 6, PANEL_COLOR, PANEL_BORDER_COLOR
+        )
+        draw_icon("grid", left + width / 2, bottom + height / 2, PRIMARY_TEXT_COLOR)
         self._native_text(
             f"{self._selected_track_index + 1} / {len(self._tracks)}",
-            774,
-            411.5,
+            1156,
+            443,
             SECONDARY_TEXT_COLOR,
             11,
             anchor_x="center",
@@ -1969,10 +2044,10 @@ class ParametersView(UIView):
         # Centro do espaco livre entre a borda da caixa (576) e o campo de nome (508).
         self._native_text(
             "Regras do torneio",
-            48,
-            542,
+            90,
+            516,
             PRIMARY_TEXT_COLOR,
-            22,
+            20,
             anchor_y="center",
         ).draw()
         left, bottom, width, height = NAME_INPUT_BOUNDS
@@ -1996,33 +2071,29 @@ class ParametersView(UIView):
             (20, 30, 40),
             (111, 127, 148) if self._editing_seed else PANEL_BORDER_COLOR,
         )
-        self._native_text(
-            self.tournament_seed_input.text or "Vazio: gerar automaticamente",
-            seed_left + 10,
-            seed_bottom + seed_height / 2,
-            (
-                PRIMARY_TEXT_COLOR
-                if self.tournament_seed_input.text
-                else SECONDARY_TEXT_COLOR
-            ),
-            11,
-            anchor_y="center",
-            width=seed_width - 20,
-        ).draw()
-        labels = (
-            ("Nome do torneio", 484),
-            ("Sistema de pontuação", 438),
-            ("Total de etapas", 396),
-            ("Voltas padrão", 354),
-            ("Clima padrão", 312),
-            ("Permitir repetição de pista", 270),
-            ("Critério de desempate", 228),
-            ("Semente", 184),
+        self._draw_name_field(
+            seed_left, seed_bottom, seed_width, seed_height, seed=True
         )
+        self._draw_new_seed_button()
+        labels = (
+            ("Nome do torneio", 462),
+            ("Sistema de pontuação", 420),
+            ("Total de etapas", 378),
+            ("Voltas padrão", 336),
+            ("Clima padrão", 294),
+            ("Permitir repetição de pista", 252),
+            ("Critério de desempate", 210),
+            ("Semente", 168),
+        )
+        icons = (
+            "user", "trophy", "clock", "gauge", "sun", "repeat", "trophy", "dice"
+        )
+        for (_, y), icon in zip(labels, icons):
+            draw_icon(icon, 73, y + 6, SECONDARY_TEXT_COLOR)
         for label, y in labels:
             self._native_text(
                 label,
-                48,
+                86,
                 y,
                 SECONDARY_TEXT_COLOR,
                 10 if label == "Permitir repetição de pista" else 11,
@@ -2045,15 +2116,9 @@ class ParametersView(UIView):
                 11,
                 anchor_y="center",
             ).draw()
-            self._native_text(
-                "v",
-                left + width - 18,
-                bottom + height / 2,
-                PRIMARY_TEXT_COLOR,
-                15,
-                anchor_x="center",
-                anchor_y="center",
-            ).draw()
+            draw_icon(
+                "chevron", left + width - 18, bottom + height / 2, PRIMARY_TEXT_COLOR
+            )
         for bounds, label in (
             (STAGES_DECREASE_BOUNDS, "−"),
             (STAGES_INCREASE_BOUNDS, "+"),
@@ -2073,8 +2138,8 @@ class ParametersView(UIView):
             ).draw()
         self._native_text(
             str(self.rules.total_stages),
-            293,
-            404,
+            334,
+            384,
             PRIMARY_TEXT_COLOR,
             12,
             anchor_x="center",
@@ -2086,19 +2151,22 @@ class ParametersView(UIView):
             bottom,
             width,
             height,
-            12,
+            14,
             (191, 43, 54) if self.rules.allow_repeats else (57, 67, 81),
             PANEL_BORDER_COLOR,
         )
         arcade.draw_circle_filled(
-            left + (width - 12 if self.rules.allow_repeats else 12),
+            left + (width - 14 if self.rules.allow_repeats else 14),
             bottom + height / 2,
             9,
             PRIMARY_TEXT_COLOR,
+            # O padrao do Arcade usa poucos lados para raios pequenos e, com a
+            # janela ampliada, o botao parecia um octogono.
+            num_segments=64,
         )
         self._native_text(
             "Ativado" if self.rules.allow_repeats else "Desativado",
-            290,
+            334,
             REPEATS_BOUNDS[1] + REPEATS_BOUNDS[3] / 2,
             SECONDARY_TEXT_COLOR,
             11,
@@ -2110,8 +2178,9 @@ class ParametersView(UIView):
 
         left, bottom, width, height = TRACK_PREVIEW_BOUNDS
         self._draw_rounded_panel(
-            left, bottom, width, height, 7, (9, 20, 17), PANEL_BORDER_COLOR
+            left, bottom, width, height, 7, PREVIEW_BACKGROUND_COLOR, PANEL_BORDER_COLOR
         )
+        draw_preview_background(left, bottom, width, height, 9)
         if self._preview is None:
             message = self._preview_error or "Carregando geometria..."
             self._native_text(
@@ -2127,24 +2196,7 @@ class ParametersView(UIView):
                 multiline=True,
             ).draw()
             return
-        track = self._preview.track_points
-        pit = self._preview.pit_lane_points
-        arcade.draw_line_strip(track, (29, 33, 39), 12)
-        arcade.draw_line_strip(track, (223, 226, 231), 9)
-        arcade.draw_line_strip(track, (96, 102, 110), 6)
-        arcade.draw_line_strip(pit, (249, 184, 66), 3)
-        arcade.draw_circle_filled(*self._preview.service_point, 5, (255, 176, 0))
-        arcade.draw_circle_filled(*pit[0], 4, (70, 211, 142))
-        arcade.draw_circle_filled(*pit[-1], 4, (75, 142, 214))
-        legend_y = bottom + 14
-        for x, color, label in (
-            (left + 13, (148, 152, 160), "Pista"),
-            (left + 72, (249, 184, 66), "Pit lane"),
-            (left + 146, (255, 176, 0), "Serviço"),
-            (left + 219, (70, 211, 142), "Entrada"),
-        ):
-            arcade.draw_circle_filled(x, legend_y + 3, 3, color)
-            self._native_text(label, x + 7, legend_y, SECONDARY_TEXT_COLOR, 8).draw()
+        self._preview.draw()
 
     def _draw_track_texts(self) -> None:
         """Draw the catalog, selected order and top-level tournament headings."""
@@ -2164,31 +2216,31 @@ class ParametersView(UIView):
         )
         # Mesmo nivel do titulo de regras: centro do espaco entre a borda e o catalogo.
         self._native_text(
-            "Scheduler de pistas",
-            608,
-            542,
+            "Seleção de pistas",
+            632,
+            516,
             PRIMARY_TEXT_COLOR,
-            22,
+            20,
             anchor_y="center",
         ).draw()
         for label, x, y, color, size in (
-            ("SIMULADOR DE CORRIDA", 72, 692, SECONDARY_TEXT_COLOR, 11),
-            ("Configuração do torneio", 40, 620, PRIMARY_TEXT_COLOR, 31),
-            ("CATÁLOGO DE PISTAS", 622, 481, ACCENT_COLOR, 10),
-            (name, 622, 448, PRIMARY_TEXT_COLOR, 18),
-            ("Clique na prévia para configurar", 622, 82, SECONDARY_TEXT_COLOR, 9),
+            ("SIMULADOR DE CORRIDA", 134, 679, SECONDARY_TEXT_COLOR, 11),
+            ("Configuração do torneio", 48, 578, PRIMARY_TEXT_COLOR, 31),
+            ("CATÁLOGO DE PISTAS", 611, 460, ACCENT_COLOR, 10),
+            (name, 611, 430, PRIMARY_TEXT_COLOR, 18),
+            ("Clique na prévia para configurar", 611, 112, SECONDARY_TEXT_COLOR, 9),
             (
                 f"SEQUÊNCIA • {len(self._selected_track_ids)} pista(s)",
-                956,
-                481,
+                994,
+                388,
                 ACCENT_COLOR,
                 10,
             ),
         ):
             self._native_text(
-                label, x, y, color, size, fit_width=310 if x == 622 else None
+                label, x, y, color, size, fit_width=408 if x == 611 else None
             ).draw()
-        # Extensao e voltas centralizadas, logo acima da previa.
+        # Extensao e voltas logo abaixo do nome da pista.
         info = (
             f"Extensão: {length} · {self.configuration.laps} voltas"
             if track
@@ -2197,12 +2249,11 @@ class ParametersView(UIView):
         preview_left, _preview_bottom, preview_width, _preview_height = TRACK_PREVIEW_BOUNDS
         self._native_text(
             info,
-            preview_left + preview_width / 2,
-            336,
+            preview_left,
+            408,
             SECONDARY_TEXT_COLOR,
-            11,
-            width=310,
-            anchor_x="center",
+            10,
+            width=preview_width,
         ).draw()
         names = {item["circuit_id"]: item["name"] for item in self._tracks}
         for slot, bounds in enumerate(SEQUENCE_ROW_BOUNDS):
@@ -2215,27 +2266,56 @@ class ParametersView(UIView):
             )
             self._draw_rounded_panel(
                 left,
-                bottom,
+                bottom + 1,
                 width,
-                height,
-                4,
+                height - 2,
+                8,
                 (65, 38, 46) if selected else (24, 34, 46),
                 PANEL_BORDER_COLOR,
             )
             if index >= len(self._selected_track_ids):
                 continue
+            if selected:
+                # Faixa recortada do proprio contorno do bloco, para acompanhar
+                # os cantos arredondados.
+                outline = rounded_points(left + 1, bottom + 2, width - 2, height - 4, 8)
+                arcade.draw_polygon_filled(
+                    list(dict.fromkeys((min(x, left + 6), y) for x, y in outline)),
+                    ACCENT_COLOR,
+                )
             circuit_id = self._selected_track_ids[index]
             self._native_text(
                 f"{index + 1}.  {names[circuit_id]}",
-                left + 10,
-                bottom + 12,
+                left + 14,
+                bottom + height / 2,
                 PRIMARY_TEXT_COLOR,
                 10,
-                width=235,
+                fit_width=width - 36,
+                anchor_y="center",
             ).draw()
-            self._native_text(
-                "||", left + width - 20, bottom + 12, SECONDARY_TEXT_COLOR, 10
-            ).draw()
+            if not self._contains(bounds, *self._pointer):
+                self._native_text(
+                    "||",
+                    left + width - 20,
+                    bottom + height / 2,
+                    SECONDARY_TEXT_COLOR,
+                    10,
+                    anchor_y="center",
+                ).draw()
+                continue
+            # Com o ponteiro na linha, a marca de arrasto vira o botao de remover.
+            center_x, center_y = left + width - 17, bottom + height / 2
+            over = self._on_remove_mark(index, *self._pointer)
+            color = PRIMARY_TEXT_COLOR if over else SECONDARY_TEXT_COLOR
+            for slope in (1, -1):
+                arcade.draw_line(
+                    center_x - 4,
+                    center_y - 4 * slope,
+                    center_x + 4,
+                    center_y + 4 * slope,
+                    color,
+                    1.5,
+                )
         if len(self._selected_track_ids) > len(SEQUENCE_ROW_BOUNDS):
             visible_start = self._sequence_scroll_index + 1
             visible_end = min(
@@ -2244,8 +2324,8 @@ class ParametersView(UIView):
             )
             self._native_text(
                 f"Role para ver etapas {visible_start}–{visible_end} de {len(self._selected_track_ids)}",
-                956,
-                345,
+                994,
+                248,
                 SECONDARY_TEXT_COLOR,
                 9,
             ).draw()
@@ -2296,7 +2376,7 @@ class ParametersView(UIView):
         )
         for center_x in (left + radius, left + width - radius):
             for center_y in (bottom + radius, bottom + height - radius):
-                arcade.draw_circle_filled(center_x, center_y, radius, color)
+                arcade.draw_circle_filled(center_x, center_y, radius, color, num_segments=48)
 
     @classmethod
     def _draw_rounded_panel(
@@ -2309,15 +2389,17 @@ class ParametersView(UIView):
         fill_color: tuple[int, ...],
         border_color: tuple[int, ...],
     ) -> None:
-        """Draw a one-pixel rounded border around a filled panel."""
+        """Draw a shadowed, one-pixel bordered rounded panel."""
 
-        cls._draw_rounded_rectangle(left, bottom, width, height, radius, border_color)
-        cls._draw_rounded_rectangle(
-            left + 1,
-            bottom + 1,
-            width - 2,
-            height - 2,
-            max(radius - 1, 0),
+        radius = max(radius, min(9, height / 3))
+        draw_shadow(left, bottom, width, height, radius)
+        arcade.draw_polygon_filled(
+            rounded_points(left, bottom, width, height, radius), border_color
+        )
+        arcade.draw_polygon_filled(
+            rounded_points(
+                left + 1, bottom + 1, width - 2, height - 2, max(radius - 1, 0)
+            ),
             fill_color,
         )
 

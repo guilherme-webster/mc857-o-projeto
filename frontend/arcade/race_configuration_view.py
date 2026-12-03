@@ -25,17 +25,19 @@ from frontend.arcade.drawing import (
     draw_rounded_panel,
     draw_rounded_rectangle,
 )
+from frontend.arcade.menu_decor import draw_preview_background
 from frontend.arcade.theme import (
     ACCENT_COLOR,
     BACKGROUND_COLOR,
     ERROR_COLOR,
+    PREVIEW_BACKGROUND_COLOR,
     PRIMARY_TEXT_COLOR,
     SECONDARY_TEXT_COLOR,
     WEATHER_ICON_PATHS,
     WEATHER_TIMELINE_COLORS,
 )
 from frontend.arcade.track_client import fetch_track
-from frontend.arcade.track_preview import TrackPreviewGeometry, fit_track_preview
+from frontend.arcade.track_map import TrackMap
 
 if TYPE_CHECKING:
     from frontend.arcade.parameters_view import ParametersView
@@ -138,7 +140,7 @@ class RaceConfigurationView(arcade.View):
         self._track_loader = track_loader
         self._results: SimpleQueue[tuple[str, object]] = SimpleQueue()
         self._loading = False
-        self._preview: TrackPreviewGeometry | None = None
+        self._preview: TrackMap | None = None
         self._track_error: str | None = None
         self._status = "Ajuste os parâmetros desta etapa."
         self.selected_weather = "Seco"
@@ -223,8 +225,8 @@ class RaceConfigurationView(arcade.View):
             return
         try:
             left, bottom, width, height = TRACK_MAP_BOUNDS
-            self._preview = fit_track_preview(
-                payload, (left, bottom + 12, width, height - 12), padding=22
+            self._preview = TrackMap(
+                payload, TRACK_MAP_BOUNDS, padding=18
             )
         except ValueError as error:
             self._track_error = str(error)
@@ -383,7 +385,8 @@ class RaceConfigurationView(arcade.View):
             length = f"{self._preview.lap_length_m / 1000:.3f}".replace(".", ",")
             laps_text += f"   ·   {length} km"
         self._text(laps_text, 720, 452, 15, SECONDARY_TEXT_COLOR, anchor_x="center")
-        self._panel(TRACK_MAP_BOUNDS, (8, 19, 16))
+        self._panel(TRACK_MAP_BOUNDS, PREVIEW_BACKGROUND_COLOR)
+        draw_preview_background(*TRACK_MAP_BOUNDS, 8)
         if self._preview is None:
             message = self._track_error or "Carregando geometria..."
             self._text(
@@ -395,28 +398,7 @@ class RaceConfigurationView(arcade.View):
                 anchor_x="center",
             )
             return
-        track = self._preview.track_points
-        pit = self._preview.pit_lane_points
-        arcade.draw_line_strip(track, (25, 29, 35), 16)
-        arcade.draw_line_strip(track, (223, 228, 235), 12)
-        arcade.draw_line_strip(track, (95, 102, 112), 8)
-        arcade.draw_line_strip(pit, (246, 184, 64), 4)
-        arcade.draw_circle_filled(*self._preview.service_point, 6, (255, 176, 0))
-        arcade.draw_circle_filled(*pit[0], 5, (70, 211, 142))
-        arcade.draw_circle_filled(*pit[-1], 5, (75, 142, 214))
-        for index, (label, color) in enumerate(
-            (
-                ("Pista", (151, 158, 167)),
-                ("Pit lane", (246, 184, 64)),
-                ("Serviço", (255, 176, 0)),
-                ("Entrada", (70, 211, 142)),
-                ("Saída", (75, 142, 214)),
-            )
-        ):
-            # Legenda numa linha so, abaixo do mapa e com folga da borda inferior.
-            x = 474 + 110 * index
-            arcade.draw_circle_filled(x + 5, 60, 5, color, num_segments=32)
-            self._text(label, x + 17, 57, 13, SECONDARY_TEXT_COLOR)
+        self._preview.draw()
 
     def _draw_weather_editor(self) -> None:
         """Clima por volta no painel de baixo, na mesma tela da sessao.

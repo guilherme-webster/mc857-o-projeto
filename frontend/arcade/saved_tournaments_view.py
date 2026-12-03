@@ -36,11 +36,12 @@ from frontend.arcade.saved_tournaments import (
 )
 from frontend.arcade.theme import (
     ERROR_COLOR,
+    MENU_BACKGROUND_COLOR,
     PRIMARY_TEXT_COLOR,
     SECONDARY_TEXT_COLOR,
 )
 
-_MENU_BG = (16, 22, 30)
+_MENU_BG = MENU_BACKGROUND_COLOR
 _ROW_BG = (30, 41, 53)
 _BUTTON_BG = (46, 62, 80)
 _BUTTON_HOVER = (70, 90, 115)

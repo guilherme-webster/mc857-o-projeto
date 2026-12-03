@@ -26,6 +26,7 @@ from frontend.arcade.button_text import fit_button_text
 from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
 from frontend.arcade.configuration_state import PlannedRace, SimulationPlan
 from frontend.arcade.drawing import draw_rounded_panel
+from frontend.arcade.menu_decor import draw_preview_background
 from frontend.arcade.race_launcher import (
     LaunchCancelled,
     LaunchedRace,
@@ -37,12 +38,13 @@ from frontend.arcade.theme import (
     ERROR_COLOR,
     PANEL_BORDER_COLOR,
     PANEL_COLOR,
+    PREVIEW_BACKGROUND_COLOR,
     PRIMARY_TEXT_COLOR,
     SECONDARY_TEXT_COLOR,
     WEATHER_TIMELINE_COLORS,
 )
 from frontend.arcade.tournament_session import TournamentSession
-from frontend.arcade.track_preview import TrackPreviewGeometry, fit_track_preview
+from frontend.arcade.track_map import TrackMap
 
 # Canvas de design: todo o layout usa estas medidas fixas, e a janela so recebe
 # a escala uniforme de CanvasFit. E a mesma referencia das outras telas.
@@ -176,7 +178,7 @@ class SimulationLoadingView(arcade.View):
         # previa so e refeita quando o circuito ou a area mudam.
         self._track_payloads: dict[str, dict] = {}
         self._track_errors: dict[str, str] = {}
-        self._previews: dict[tuple, TrackPreviewGeometry] = {}
+        self._previews: dict[tuple, TrackMap] = {}
         self._results: SimpleQueue[tuple[str, object]] = SimpleQueue()
         self._cancel = Event()
         self._started = False
@@ -823,7 +825,7 @@ class SimulationLoadingView(arcade.View):
             arcade.draw_lbwh_rectangle_filled(left, bottom, bar_w * fraction, height, fill)
 
     def _preview_for(self, circuit_id: str, bounds: tuple) -> tuple[
-        TrackPreviewGeometry | None, str | None
+        TrackMap | None, str | None
     ]:
         """Prévia da pista dentro de ``bounds``, ou o motivo de nao existir."""
 
@@ -836,7 +838,7 @@ class SimulationLoadingView(arcade.View):
         geometry = self._previews.get(key)
         if geometry is None:
             try:
-                geometry = fit_track_preview(payload, bounds, padding=16)
+                geometry = TrackMap(payload, bounds, padding=16)
             except ValueError as error:
                 return None, str(error)
             self._previews.clear()
@@ -847,7 +849,8 @@ class SimulationLoadingView(arcade.View):
         """Mesmo desenho da tela de configuracao, com o comprimento da volta."""
 
         geometry, error = self._preview_for(race.circuit_id, (x, bottom, w, h))
-        _rounded(x, bottom, w, h, (9, 20, 17), PANEL_BORDER_COLOR, radius=7)
+        _rounded(x, bottom, w, h, PREVIEW_BACKGROUND_COLOR, PANEL_BORDER_COLOR, radius=7)
+        draw_preview_background(x, bottom, w, h)
         if geometry is None:
             message = error or "Carregando geometria…"
             self._draw_text(
@@ -863,11 +866,7 @@ class SimulationLoadingView(arcade.View):
                 multiline=True,
             )
             return
-        arcade.draw_line_strip(geometry.track_points, (29, 33, 39), 12)
-        arcade.draw_line_strip(geometry.track_points, (223, 226, 231), 9)
-        arcade.draw_line_strip(geometry.track_points, (96, 102, 110), 6)
-        arcade.draw_line_strip(geometry.pit_lane_points, (249, 184, 66), 3)
-        arcade.draw_circle_filled(*geometry.service_point, 5, (255, 176, 0))
+        geometry.draw()
         length = f"{geometry.lap_length_m / 1000:.3f}".replace(".", ",")
         self._draw_text(
             "preview-length",

@@ -19,6 +19,7 @@ from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
 from frontend.arcade.clipboard import handle_clipboard_shortcut
 from frontend.arcade.configuration_state import (
     ConfigurationFormError,
+    generate_seed,
     parse_optional_seed,
 )
 from frontend.arcade.drawing import caret_visible
@@ -37,8 +38,8 @@ from frontend.arcade.grid_editor import (
 )
 from frontend.arcade.grid_picker import PairPicker, pair_id
 from frontend.arcade.theme import (
-    BACKGROUND_COLOR,
     ERROR_COLOR,
+    MENU_BACKGROUND_COLOR,
     PANEL_BORDER_COLOR,
     PANEL_COLOR,
     PRIMARY_TEXT_COLOR,
@@ -61,6 +62,7 @@ _SOURCE_GAP = 10
 _ACTION_X = 40
 _ACTION_GAP = 16
 _HEADER_COLOR = (130, 140, 150)
+_NEW_SEED_W = 110
 _SELECTED_BG = (40, 56, 74)
 _BUTTON_BG = (46, 62, 80)
 _BUTTON_HOVER = (70, 90, 115)
@@ -979,6 +981,11 @@ class GridView(arcade.View):
             "save": (width - 230, 20, 190, 36),
             "discard": (self._panel_left(), 20, 190, 36),
         }
+        if self._sources[self._source_index].mode == "random":
+            seed_left, seed_bottom, seed_w, seed_h = self._seed_bounds()
+            rects["new-seed"] = (
+                seed_left + seed_w + _SOURCE_GAP, seed_bottom, _NEW_SEED_W, seed_h
+            )
         left = self._panel_left()
         # Setas na primeira linha da caixa, com o centro vertical do nome do piloto.
         # "Escolher corrida" logo a direita do display (entre o display e o build).
@@ -1073,7 +1080,7 @@ class GridView(arcade.View):
     # -- eventos -----------------------------------------------------------------
 
     def on_show_view(self) -> None:
-        arcade.set_background_color(BACKGROUND_COLOR)
+        arcade.set_background_color(MENU_BACKGROUND_COLOR)
 
     def on_mouse_motion(self, x, y, dx, dy) -> None:
         x, y = self._logical_pointer(x, y)
@@ -1291,6 +1298,8 @@ class GridView(arcade.View):
             self._source_index = (self._source_index + step) % len(self._sources)
         elif key == "build":
             self.build_grid()
+        elif key == "new-seed":
+            self._grid_seed_text = str(generate_seed())
         elif key == "save":
             self.save_changes()
         elif key == "discard":
@@ -1675,8 +1684,9 @@ class GridView(arcade.View):
         return 40, grid_w - 2 * _SOURCE_GAP - _PICK_BUTTON_W - _BUILD_BUTTON_W
 
     def _seed_bounds(self) -> tuple[float, float, float, float]:
-        # Mesma margem esquerda e largura da caixa de atributos (400 px).
-        return (self._panel_left(), DESIGN_HEIGHT - 150, 400, 34)
+        # Com o botao de nova semente, ocupa a largura da caixa de atributos (400 px).
+        width = 400 - _SOURCE_GAP - _NEW_SEED_W
+        return (self._panel_left(), DESIGN_HEIGHT - 150, width, 34)
 
     def _draw_table(self, height: int) -> None:
         if self._draft is None:
@@ -2018,6 +2028,7 @@ class GridView(arcade.View):
             "prev-source": "‹",
             "next-source": "›",
             "build": "Montar grid",
+            "new-seed": "Nova semente",
             "back": "‹ Voltar",
             "save": "Salvar alterações",
             "discard": "Descartar",

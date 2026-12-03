@@ -228,6 +228,22 @@ class ParametersViewTest(unittest.TestCase):
         self.assertEqual(view.status_message, "Simulação cancelada.")
         self.assertTrue(flags[0]())
 
+    def test_seed_field_edits_at_the_clicked_position(self) -> None:
+        from frontend.arcade.parameters_view import SEED_INPUT_BOUNDS
+
+        view = self.ready_view()
+        self.window.show_view(view)
+        view.tournament_seed_input.text = "12345"
+        left, bottom, _, height = SEED_INPUT_BOUNDS
+        x, y = self.to_window(view, left + 1, bottom + height / 2)
+        view.on_mouse_press(x, y, arcade.MOUSE_BUTTON_LEFT, 0)
+        view.on_mouse_press(x, y, arcade.MOUSE_BUTTON_LEFT, 0)
+        view.on_text("9")
+        self.assertEqual(view.tournament_seed_input.text, "912345")
+        view.on_key_press(arcade.key.DELETE, 0)
+        view.on_key_release(arcade.key.DELETE, 0)
+        self.assertEqual(view.tournament_seed_input.text, "92345")
+
     def test_seed_fields_copy_and_paste_through_the_clipboard(self) -> None:
         """Ctrl+V replaces a focused seed and Ctrl+C sends it back (#105)."""
 
@@ -831,19 +847,45 @@ class ParametersViewTest(unittest.TestCase):
 
         self.assertEqual(view.selected_track_ids, ("circuit:6", "circuit:18"))
 
+    def test_sequence_row_x_removes_that_stage(self) -> None:
+        view = self.ready_view()
+        view.rules = TournamentRules(total_stages=2)
+        view.toggle_selected_track()
+        view._change_track(1)
+        view.toggle_selected_track()
+
+        x, y = self.to_window(view, 1220, 358)
+        view.on_mouse_press(x, y, arcade.MOUSE_BUTTON_LEFT, 0)
+        view.on_mouse_release(x, y, arcade.MOUSE_BUTTON_LEFT, 0)
+
+        self.assertEqual(view.selected_track_ids, ("circuit:6",))
+
     def test_confirmation_requires_at_least_one_track(self) -> None:
         view = self.ready_view()
         view.submit_configuration()
         self.assertIn("Selecione 1 pista(s)", view.status_message)
 
-    def test_automatic_sequence_is_reproducible_and_respects_stage_count(self) -> None:
+    def test_automatic_sequence_changes_without_touching_the_seed(self) -> None:
         view = self.ready_view()
         view.rules = TournamentRules(total_stages=2)
+        view.tournament_seed_input.text = "105"
         view.generate_automatic_sequence()
         first = view.selected_track_ids
-        view.generate_automatic_sequence()
-        self.assertEqual(view.selected_track_ids, first)
         self.assertEqual(len(set(first)), 2)
+        view.generate_automatic_sequence()
+        self.assertNotEqual(view.selected_track_ids, first)
+        self.assertEqual(view.tournament_seed_input.text, "105")
+
+    def test_new_seed_button_fills_the_seed_field(self) -> None:
+        from frontend.arcade.parameters_view import NEW_SEED_BOUNDS
+
+        view = self.ready_view()
+        self.window.show_view(view)
+        left, bottom, width, height = NEW_SEED_BOUNDS
+        x, y = self.to_window(view, left + width / 2, bottom + height / 2)
+        view.on_mouse_press(x, y, arcade.MOUSE_BUTTON_LEFT, 0)
+        view.on_mouse_release(x, y, arcade.MOUSE_BUTTON_LEFT, 0)
+        self.assertTrue(view.tournament_seed_input.text.isdigit())
 
     def test_repeats_are_only_available_when_enabled(self) -> None:
         view = self.ready_view()
@@ -863,8 +905,8 @@ class ParametersViewTest(unittest.TestCase):
         view._change_track(1)
         view.toggle_selected_track()
         self.window.show_view(view)
-        view.on_mouse_press(965, 455, arcade.MOUSE_BUTTON_LEFT, 0)
-        view.on_mouse_release(965, 418, arcade.MOUSE_BUTTON_LEFT, 0)
+        view.on_mouse_press(1040, 357, arcade.MOUSE_BUTTON_LEFT, 0)
+        view.on_mouse_release(1040, 317, arcade.MOUSE_BUTTON_LEFT, 0)
         self.assertEqual(view.selected_track_ids, ("circuit:6", "circuit:18"))
 
     def test_sequence_scrolls_one_stage_at_a_time_and_clamps_after_removal(
@@ -877,10 +919,10 @@ class ParametersViewTest(unittest.TestCase):
             view.toggle_selected_track()
 
         self.assertEqual(view._sequence_scroll_index, 3)
-        scroll_x, scroll_y = self.to_window(view, 1000, 420)
+        scroll_x, scroll_y = self.to_window(view, 1040, 357)
         view.on_mouse_scroll(scroll_x, scroll_y, 0, 1)
         self.assertEqual(view._sequence_scroll_index, 2)
-        self.assertEqual(view._sequence_index_at(965, 455), 2)
+        self.assertEqual(view._sequence_index_at(1040, 357), 2)
         view.on_mouse_scroll(scroll_x, scroll_y, 0, 10)
         self.assertEqual(view._sequence_scroll_index, 0)
         view.on_mouse_scroll(scroll_x, scroll_y, 0, -10)
@@ -889,7 +931,7 @@ class ParametersViewTest(unittest.TestCase):
         view.remove_selected_track()
 
         self.assertEqual(view._sequence_scroll_index, 2)
-        self.assertEqual(view._sequence_index_at(965, 381), 4)
+        self.assertEqual(view._sequence_index_at(1040, 276), 4)
 
     def test_tournament_screen_omits_source_generation_mode_and_summary(self) -> None:
         view = self.ready_view()

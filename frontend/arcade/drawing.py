@@ -30,7 +30,7 @@ def draw_rounded_rectangle(
     )
     for center_x in (left + radius, left + width - radius):
         for center_y in (bottom + radius, bottom + height - radius):
-            arcade.draw_circle_filled(center_x, center_y, radius, color)
+            arcade.draw_circle_filled(center_x, center_y, radius, color, num_segments=48)
 
 
 def draw_rounded_panel(
