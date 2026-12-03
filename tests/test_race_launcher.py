@@ -260,3 +260,39 @@ class BackendErrorDetailTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StreamingStagesTest(unittest.TestCase):
+    """Toda etapa transmite, com o numero da etapa, e avisa quando termina."""
+
+    def test_every_stage_streams_tagged_with_its_number(self) -> None:
+        class StreamingClient(FakeClient):
+            def run_grid(
+                self, setup, on_lap=None, cancelled=None, on_trajectory=None, on_meta=None
+            ):
+                on_meta({"total_laps": setup["total_laps"]})
+                on_trajectory({"driver:1": [(0, 0.0, 0.0)]})
+                return super().run_grid(setup, on_lap, cancelled, on_trajectory, on_meta)
+
+        client = StreamingClient(grid={"size": 20, "seed": 1})
+        metas: list[dict] = []
+        chunks: list[dict] = []
+        finished: list[int] = []
+        plan = SimulationPlan(
+            (planned("circuit:24", "Yas Marina"), planned("circuit:18", "Interlagos")),
+            TournamentRules(),
+            None,
+        )
+
+        launch_plan(
+            plan,
+            client,
+            on_trajectory=chunks.append,
+            on_meta=metas.append,
+            on_stage_done=lambda number, launched: finished.append(number),
+        )
+
+        self.assertEqual([meta["__stage__"] for meta in metas], [1, 2])
+        self.assertEqual([chunk["__stage__"] for chunk in chunks], [1, 2])
+        self.assertEqual(chunks[0]["driver:1"], [(0, 0.0, 0.0)])
+        self.assertEqual(finished, [1, 2])

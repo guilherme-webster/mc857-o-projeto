@@ -203,8 +203,17 @@ def rerun_runner(
     o que roda sao os ``setup`` do registro.
     """
 
-    def runner(plan, progress, cancelled):
-        del plan
+    def runner(
+        plan,
+        progress,
+        cancelled,
+        on_trajectory=None,
+        on_meta=None,
+        on_stage_done=None,
+    ):
+        # A reexecucao nao transmite ao vivo: os callbacks de streaming sao
+        # aceitos (a tela de carregamento os passa) e ignorados.
+        del plan, on_trajectory, on_meta, on_stage_done
         return rerun(record, client, stage_progress=progress, cancelled=cancelled)
 
     return runner
