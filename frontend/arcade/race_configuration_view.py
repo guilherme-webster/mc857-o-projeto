@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from queue import Empty, SimpleQueue
 from threading import Thread
 from typing import TYPE_CHECKING
@@ -12,10 +13,16 @@ import arcade
 from frontend.arcade.button_text import fit_button_text
 from frontend.arcade.canvas_fit import CanvasFit
 from frontend.arcade.configuration_state import (
+    CRASH_RESPONSE_KEYS,
+    INCIDENT_STEPS,
     MAX_LAPS,
+    MECHANICAL_RESPONSE_KEYS,
     WEATHER_MODE_RANDOM,
     WEATHER_OPTIONS,
     ConfigurationFormError,
+    CrashResponseChances,
+    IncidentChances,
+    MechanicalResponseChances,
     SessionConfiguration,
     WeatherSchedule,
 )
@@ -57,7 +64,47 @@ CANVAS_ORIGIN_X = 405
 #: Base visivel do canvas: o conteudo (y 40..668) cabe abaixo do cabecalho.
 CANVAS_ORIGIN_Y = 20
 DESIGN_SIZE = (1280, 720)
-TRACK_MAP_BOUNDS = (474, 80, 492, 360)
+TRACK_MAP_BOUNDS = (474, 214, 492, 226)
+# Sliders de incidentes, abaixo do mapa: (esquerda, base, largura, altura) da
+# area clicavel de cada trilho.
+INCIDENT_LABELS = {
+    "contact": "Batida entre carros",
+    "spin": "Rodada na chuva",
+    "mechanical": "Quebra mecânica",
+}
+INCIDENT_SLIDER_BOUNDS = {
+    "contact": (668, 130, 216, 28),
+    "spin": (668, 94, 216, 28),
+    "mechanical": (668, 58, 216, 28),
+}
+# A mesma area alterna entre os dois grupos de sliders.
+SLIDER_TAB_BOUNDS = {
+    "incidents": (474, 170, 156, 32),
+    "response": (642, 170, 156, 32),
+    "mechanical": (810, 170, 156, 32),
+}
+SLIDER_TAB_LABELS = {
+    "incidents": "Chances",
+    "response": "Pós-acidente",
+    "mechanical": "Pós-quebra",
+}
+CRASH_RESPONSE_LABELS = {
+    "red": "Bandeira vermelha",
+    "sc": "Safety car",
+    "vsc": "Safety car virtual",
+    "yellow": "Bandeira amarela",
+}
+CRASH_SLIDER_BOUNDS = {
+    key: (668, 136 - 29 * index, 216, 26)
+    for index, key in enumerate(CRASH_RESPONSE_KEYS)
+}
+# Cinco linhas, um pouco mais juntas que nas outras abas.
+MECHANICAL_SLIDER_BOUNDS = {
+    key: (668, 141 - 24 * index, 216, 23)
+    for index, key in enumerate(MECHANICAL_RESPONSE_KEYS)
+}
+MECHANICAL_RESPONSE_LABELS = {**CRASH_RESPONSE_LABELS, "none": "Sem bandeira"}
+CRASH_STEP = 5
 SESSION_FIELD_BOUNDS = {
     "first_lap": (1030, 444, 290, 38),
     "last_lap": (1340, 444, 290, 38),
@@ -131,6 +178,9 @@ class RaceConfigurationView(arcade.View):
         stage_index: int = 1,
         session: SessionConfiguration | None = None,
         track_loader: Callable[[str], dict] = fetch_track,
+        incidents: IncidentChances | None = None,
+        crash_response: CrashResponseChances | None = None,
+        mechanical_response: MechanicalResponseChances | None = None,
     ) -> None:
         super().__init__()
         # Tamanho e largura de design de cada rotulo desenhado neste quadro. Criados
@@ -145,6 +195,14 @@ class RaceConfigurationView(arcade.View):
         self.stage_index = stage_index
         self.session = session or SessionConfiguration(1, schedule.total_laps)
         self._track_loader = track_loader
+        self.incidents = incidents or IncidentChances()
+        self._incident_drag: str | None = None
+        self.crash_response = crash_response or CrashResponseChances()
+        self._slider_tab = "incidents"
+        # Ponto de partida do arrasto: a reparticao parte dele, senao passar
+        # por 100% apagaria as proporcoes dos outros.
+        self.mechanical_response = mechanical_response or MechanicalResponseChances()
+        self._drag_base = self.crash_response
         self._results: SimpleQueue[tuple[str, object]] = SimpleQueue()
         self._loading = False
         self._preview: TrackMap | None = None
@@ -257,6 +315,7 @@ class RaceConfigurationView(arcade.View):
         self._draw_stage_header()
         self._draw_session()
         self._draw_track_summary()
+        self._draw_incidents()
         self._draw_weather_editor()
         self._draw_weather_actions()
 
@@ -384,13 +443,91 @@ class RaceConfigurationView(arcade.View):
             self._text(
                 message,
                 720,
-                253,
+                320,
                 13,
                 ERROR_COLOR if self._track_error else SECONDARY_TEXT_COLOR,
                 anchor_x="center",
             )
             return
         self._preview.draw()
+
+    def _draw_incidents(self) -> None:
+        """Abas com a chance de cada incidente e a resposta a um acidente."""
+
+        for key, bounds in SLIDER_TAB_BOUNDS.items():
+            selected = key == self._slider_tab
+            self._panel(
+                bounds,
+                (53, 27, 36) if selected else (23, 33, 45),
+                ACCENT_COLOR if selected else (49, 65, 83),
+                radius=BUTTON_RADIUS,
+            )
+            left, bottom, width, height = bounds
+            self._text(
+                SLIDER_TAB_LABELS[key],
+                left + width / 2,
+                bottom + height / 2,
+                13,
+                anchor_x="center",
+                anchor_y="center",
+            )
+        if self._slider_tab == "incidents":
+            for key, bounds in INCIDENT_SLIDER_BOUNDS.items():
+                value = getattr(self.incidents, key)
+                shown = "desligado" if value == 0 else f"{value:g}×".replace(".", ",")
+                fraction = INCIDENT_STEPS.index(value) / (len(INCIDENT_STEPS) - 1)
+                self._draw_slider(bounds, INCIDENT_LABELS[key], fraction, shown)
+            return
+        chances = self._tab_chances()
+        labels = MECHANICAL_RESPONSE_LABELS
+        for key, bounds in self._slider_bounds().items():
+            value = getattr(chances, key)
+            self._draw_slider(bounds, labels[key], value / 100, f"{value}%")
+
+    def _draw_slider(
+        self,
+        bounds: tuple[int, int, int, int],
+        label: str,
+        fraction: float,
+        shown: str,
+    ) -> None:
+        left, bottom, width, height = bounds
+        middle = bottom + height / 2
+        self._text(label, 474, middle, 13, SECONDARY_TEXT_COLOR, anchor_y="center")
+        knob = left + fraction * width
+        draw_rounded_rectangle(left, middle - 3, width, 6, 3, (49, 65, 83))
+        if knob - left >= 6:
+            draw_rounded_rectangle(left, middle - 3, knob - left, 6, 3, ACCENT_COLOR)
+        arcade.draw_circle_filled(knob, middle, 9, PRIMARY_TEXT_COLOR)
+        self._text(shown, 966, middle, 13, anchor_x="right", anchor_y="center")
+
+    def _slider_bounds(self) -> dict[str, tuple[int, int, int, int]]:
+        if self._slider_tab == "incidents":
+            return INCIDENT_SLIDER_BOUNDS
+        if self._slider_tab == "mechanical":
+            return MECHANICAL_SLIDER_BOUNDS
+        return CRASH_SLIDER_BOUNDS
+
+    def _tab_chances(self) -> CrashResponseChances | MechanicalResponseChances:
+        if self._slider_tab == "mechanical":
+            return self.mechanical_response
+        return self.crash_response
+
+    def _set_incident(self, key: str, x: float) -> None:
+        """Leve o slider ``key`` da aba atual a posicao discreta junto de ``x``."""
+
+        left, _, width, _ = self._slider_bounds()[key]
+        fraction = min(1.0, max(0.0, (x - left) / width))
+        if self._slider_tab != "incidents":
+            value = round(fraction * 100 / CRASH_STEP) * CRASH_STEP
+            chances = self._drag_base.with_value(key, value)
+            if self._slider_tab == "mechanical":
+                self.mechanical_response = chances
+            else:
+                self.crash_response = chances
+            return
+        value = INCIDENT_STEPS[round(fraction * (len(INCIDENT_STEPS) - 1))]
+        self.incidents = replace(self.incidents, **{key: value})
 
     def _draw_weather_editor(self) -> None:
         """Clima por volta no painel de baixo, na mesma tela da sessao.
@@ -552,6 +689,10 @@ class RaceConfigurationView(arcade.View):
         if button != arcade.MOUSE_BUTTON_LEFT:
             return
         x, y = self._logical_pointer(x, y)
+        if self._incident_drag is not None:
+            self._set_incident(self._incident_drag, x)
+            self._incident_drag = None
+            return
         # O arrasto pendente vem antes das setas: soltar o botao sobre uma seta
         # nao pode descartar a pintura do clima antes de salvar a etapa.
         if self._weather_drag_start is not None:
@@ -609,6 +750,15 @@ class RaceConfigurationView(arcade.View):
         x, y = self._logical_pointer(x, y)
         if button == arcade.MOUSE_BUTTON_LEFT:
             self._handle_session_press(x, y)
+            for tab, bounds in SLIDER_TAB_BOUNDS.items():
+                if self._contains(bounds, x, y):
+                    self._slider_tab = tab
+            self._drag_base = self._tab_chances()
+            for key, (left, bottom, width, height) in self._slider_bounds().items():
+                # Folga lateral para o botao das pontas ser agarravel.
+                if self._contains((left - 10, bottom, width + 20, height), x, y):
+                    self._incident_drag = key
+                    self._set_incident(key, x)
         if button == arcade.MOUSE_BUTTON_LEFT and self._contains(
             WEATHER_TIMELINE_BOUNDS, x, y
         ):
@@ -623,6 +773,8 @@ class RaceConfigurationView(arcade.View):
         x, _ = self._logical_pointer(x, y)
         if self._weather_drag_start is not None:
             self._weather_drag_end = self._weather_lap_at(x)
+        if self._incident_drag is not None:
+            self._set_incident(self._incident_drag, x)
 
     def _weather_lap_at(self, x: float) -> int:
         """Convert a clamped timeline position to a one-based lap number."""
@@ -798,6 +950,11 @@ class RaceConfigurationView(arcade.View):
         self._commit_session_text()
         self.parent.accept_weather_schedule(self.schedule)
         self.parent.accept_session_configuration(self.circuit_id, self.session)
+        self.parent.accept_incident_chances(self.circuit_id, self.incidents)
+        self.parent.accept_crash_response(self.circuit_id, self.crash_response)
+        self.parent.accept_mechanical_response(
+            self.circuit_id, self.mechanical_response
+        )
         self.window.show_view(self.parent)
 
     def reset_tournament_defaults(self) -> None:
@@ -821,6 +978,11 @@ class RaceConfigurationView(arcade.View):
         self._commit_session_text()
         self.parent.accept_weather_schedule(self.schedule)
         self.parent.accept_session_configuration(self.circuit_id, self.session)
+        self.parent.accept_incident_chances(self.circuit_id, self.incidents)
+        self.parent.accept_crash_response(self.circuit_id, self.crash_response)
+        self.parent.accept_mechanical_response(
+            self.circuit_id, self.mechanical_response
+        )
 
     def _neighbor_stage(self, step: int) -> int:
         """Etapa anterior (step -1) ou seguinte (step +1) no ciclo de 1 ate o total."""

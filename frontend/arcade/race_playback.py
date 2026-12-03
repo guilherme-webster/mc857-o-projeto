@@ -43,7 +43,7 @@ Hipoteses da reprodução por volta, quando não há trajetória 2D:
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from math import floor
 
@@ -146,7 +146,7 @@ class CarTimeline:
         caminhos são discretas; dentro de um caminho a interpolação é linear.
         Os campos 6/7 trazem combustível e desgaste produzidos pelo motor; os
         campos 8/9 (opcionais) trazem a decomposicao da velocidade no instante
-        (``speed_scale`` interpolado, ``delta_shares`` do inicio do segmento).
+        (``speed_scale`` e ``delta_shares`` interpolados juntos).
         """
 
         series = self.trajectory
@@ -203,10 +203,16 @@ class CarTimeline:
                 return a[index]
             return a[index] + (b[index] - a[index]) * f
 
-        # Fatias (campo 8) nao sao interpolaveis numericamente (dict); usa as
-        # do inicio do segmento. ``speed_scale`` (campo 7) e escalar e interpola.
-        # ``grip_factor`` (campo 9) e escalar e interpola.
+        # As fatias (campo 8) somam ``1 - speed_scale`` (campo 7): interpolar so
+        # a escala quebra essa soma quando o ritmo muda de repente (entrada na
+        # zona amarela) e o painel divide por quase zero.
         shares = a[8] if len(a) > 8 else None
+        later = b[8] if len(b) > 8 else None
+        if shares is not None and later is not None:
+            shares = {
+                key: value + (later.get(key, value) - value) * f
+                for key, value in shares.items()
+            }
         return SpatialPosition(
             _distance(),
             *(a[i] + (b[i] - a[i]) * f for i in (2, 3)),

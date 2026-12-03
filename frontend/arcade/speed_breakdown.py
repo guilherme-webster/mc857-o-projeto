@@ -209,18 +209,11 @@ class SpeedBreakdownReader:
             if data and "grip_factor" in data and isinstance(data["grip_factor"], (int, float)):
                 grip_factor = float(data["grip_factor"])
 
-        # Em fracao de v_max: a curva tira ``corner``; as penalidades tiram
-        # ``ceiling_frac * (1 - speed_scale)`` do que a curva deixou; o resto e
-        # a velocidade de regime do ponto. Repartido pelas parcelas do motor.
-        penalty_total = ceiling_frac * (1.0 - speed_scale)
-        share_sum = sum(shares.get(k, 0.0) for k in PENALTY_FACTORS)
-        penalties: dict[str, float] = {}
-        if share_sum != 0.0:
-            for k in PENALTY_FACTORS:
-                penalties[k] = penalty_total * shares.get(k, 0.0) / share_sum
-        else:
-            for k in PENALTY_FACTORS:
-                penalties[k] = 0.0
+        # Em fracao de v_max: a curva tira ``corner``; cada parcela do motor ja
+        # e uma fracao do que a curva deixou, e juntas somam ``1 - speed_scale``.
+        # Nao renormalizar pela soma: ganhos (pneu novo) e perdas (combustivel)
+        # podem se cancelar, e a divisao por quase zero explode a barra.
+        penalties = {k: ceiling_frac * shares.get(k, 0.0) for k in PENALTY_FACTORS}
 
         # Clima por ponto: a chuva reduz o ``mu``, que derruba a velocidade de
         # CURVA (depende de ``mu``) e mexe pouco na de RETA (limitada por
@@ -237,11 +230,21 @@ class SpeedBreakdownReader:
         # leva o resto. A diferenca para a parcela uniforme vai para
         # ``transient``, entao as demais fatias NAO mudam e a soma segue ~1.0.
         weather_uniform = penalties.get("weather", 0.0)
-        curve_term = corner / max(1e-6, 1.0 - speed_scale)
+        # O controle de prova fica fora do peso: limitar o ritmo nao muda a chuva.
+        curve_term = corner / max(
+            1e-6,
+            1.0 - speed_scale - shares.get("race_control", 0.0),
+            shares.get("weather", 0.0),
+        )
         curve_weight = (
             WEATHER_STRAIGHT_SHARE + (1.0 - WEATHER_STRAIGHT_SHARE) * curve_term
         )
         weather_by_point = weather_uniform * curve_weight
+        # A chuva nao tira mais do que a curva e as demais parcelas deixaram.
+        left = ceiling_frac - sum(
+            value for key, value in penalties.items() if key != "weather"
+        )
+        weather_by_point = min(weather_by_point, max(weather_uniform, left))
         penalties["weather"] = weather_by_point
         weather_shift = weather_by_point - weather_uniform
 

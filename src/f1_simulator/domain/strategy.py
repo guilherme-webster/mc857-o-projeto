@@ -137,7 +137,7 @@ class FuelStrategyTraits:
     stop_cost_bias: float
     stint_shift: float = 0.0
     origin: Literal["heuristic"] = "heuristic"
-    parameter_version: str = "heuristic-fuel-strategy-v1"
+    parameter_version: str = "heuristic-fuel-strategy-v2"
 
     def __post_init__(self) -> None:
         for name, low, high in (
@@ -1016,8 +1016,11 @@ class HeuristicPitStrategy:
         needs_second = self._needs_second_compound(state)
 
         # O tanque ja cobre ate a bandeirada: so o pneu decide, e uma parada
-        # eventual nao abastece.
-        if end_kg - reserve_kg >= burn_kg * laps_after - _KG_TOLERANCE:
+        # eventual nao abastece. Uma falta de ate metade da reserva tambem
+        # conta como coberta (heuristica): a conta usa a queima nominal, e
+        # parar por gramas custa muito mais do que chegar com menos sobra.
+        shortfall_kg = burn_kg * laps_after - (end_kg - reserve_kg)
+        if shortfall_kg <= reserve_kg / 2 + _KG_TOLERANCE:
             tyres = self._decide_tyres(state)
             if tyres.pit:
                 return PitDecision(
@@ -1056,12 +1059,16 @@ class HeuristicPitStrategy:
             state, fuel, latest, needs_second, 1.0
         )
         if stop_now_ms + self._heuristics.decision_margin_ms < stop_late_ms:
-            return self._fuel_stop(
+            stop = self._fuel_stop(
                 state,
                 fuel,
                 needs_second,
                 reason=f"Reabastecimento e parada planejada ({fuel.fuel_kg:.1f} kg no tanque)",
             )
+            # Um plano que so abastece numa parada futura nao justifica entrar
+            # agora; o limite fisico acima garante a parada quando faltar.
+            if stop.refuel_kg > _KG_TOLERANCE:
+                return stop
         return PitDecision(False)
 
     def _fuel_stop(

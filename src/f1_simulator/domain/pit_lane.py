@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from dataclasses import dataclass
-from math import floor, hypot, isfinite
+from math import floor, hypot, isfinite, sin
 
 from f1_simulator.domain.track_geometry import TrackGeometry
 
@@ -161,6 +161,19 @@ class PitLanePath:
         a, b = self.points[index - 1], self.points[index]
         f = (d - a[0]) / (b[0] - a[0])
         return a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2])
+
+
+def pit_transit_speed_ms(pace: float, position_m: float, length_m: float) -> float:
+    """Velocidade de cruzeiro (m/s) no pit lane, entre ~66 e ~76 km/h na entrada.
+
+    ``pace`` em [0, 1] individualiza o piloto. A velocidade cai ate 10% ao
+    longo do percurso e oscila suavemente, em vez de ficar presa no limite.
+    """
+
+    base = (66.0 + 10.0 * pace) / 3.6
+    gradient = 1.0 - 0.10 * (position_m / max(100.0, length_m))
+    oscillation = 0.04 * sin(position_m / 14.0 + pace * 6.28)
+    return max(12.0, base * (gradient + oscillation))
 
 
 def _track_tangent(tp, x: float, y: float) -> tuple[float, float]:

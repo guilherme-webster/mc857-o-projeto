@@ -26,8 +26,11 @@ from f1_simulator.domain.pit_lane import (
     PitLanePath,
     PitLaneState,
     PitStopRequest,
+    pit_transit_speed_ms,
 )
 from f1_simulator.domain.random_source import RandomSource
+from f1_simulator.domain.red_flag import PITTING, UNLAPPING, RedFlagProcedure
+from f1_simulator.domain.safety_car import SafetyCar
 from f1_simulator.domain.spatial_contact import (
     ASSUMED_CONTACT,
     ContactTracker,
@@ -39,6 +42,7 @@ from f1_simulator.domain.speed_dynamics import (
     speed_ceiling,
 )
 from f1_simulator.domain.track_geometry import TrackGeometry
+from f1_simulator.domain.yellow_flag import YellowZones
 
 #: Passo de tempo da integracao sub-volta (s). Hipotese assumida (ADR 0011):
 #: menor passo aproxima melhor o continuo e custa mais. 100 ms (era 50 ms ate a
@@ -350,7 +354,17 @@ class CarSpaceState:
     #: frontend mostrar a decomposicao por tick, nao por volta. ``None`` quando
     #: a decomposicao nao esta ativa.
     speed_breakdown: dict | None = None
+    #: Fracao do ritmo proprio que o controle de prova permite neste passo
+    #: (zona amarela, safety car, vermelha); 1.0 quando nada limita.
+    control_limit: float = 1.0
     team_name: str = ""
+    #: Visita ao pit lane por bandeira vermelha, conduzida por ``red_flag``.
+    red_flag_visit: bool = False
+    #: Linha de onde partiu a ultima largada parada (muda na relargada).
+    start_line_m: float = 0.0
+    #: Posicao em [0, 1] na faixa de velocidades do pit lane; sorteada pela
+    #: semente da corrida.
+    pit_pace: float = 0.5
 
     def clamp_lateral(self, bounds: LateralBounds) -> None:
         """Mantenha o carro dentro da pista, sem estourar a borda."""
@@ -621,7 +635,12 @@ def _advance_pit_lane(
         min_ahead_gap = 1e9
 
         for other in cars:
-            if other is car or other.retired or other.pit_state is None:
+            if (
+                other is car
+                or other.retired
+                or other.pit_state is None
+                or other.red_flag_visit
+            ):
                 continue
             ahead_dist = other.pit_state.path_distance_m
             if ahead_dist > state.path_distance_m:
@@ -644,15 +663,8 @@ def _advance_pit_lane(
                     nearest_ahead = other
 
         # Variacao individual deterministica de velocidade no pit lane (entre ~66 e ~76 km/h):
-        did_seed = (abs(hash(car.driver_id)) % 1000) / 1000.0
-        driver_base_speed = (66.0 + 10.0 * did_seed) / 3.6
         s_pit = state.path_distance_m
-        total_pit = max(100.0, path.length_m)
-
-        # Variacao gradual e aleatoria ao longo do percurso (-10% gradual e oscilacao suave):
-        path_gradient = 1.0 - 0.10 * (s_pit / total_pit)
-        path_oscillation = 0.04 * sin(s_pit / 14.0 + did_seed * 6.28)
-        transit_speed = max(12.0, driver_base_speed * (path_gradient + path_oscillation))
+        transit_speed = pit_transit_speed_ms(car.pit_pace, s_pit, path.length_m)
 
         if not state.serviced:
             # Aproximacao do box de servico: desaceleracao gradual nos ultimos 35 metros
@@ -736,6 +748,9 @@ def integrate_field(
     rng: RandomSource | None = None,
     on_lap_complete=None,
     neutralized_lap=None,
+    safety_car: SafetyCar | None = None,
+    red_flag: RedFlagProcedure | None = None,
+    yellow_zones: YellowZones | None = None,
     standing_start: bool = False,
     driver_lines: bool = False,
     pit_lane: PitLanePath | None = None,
@@ -784,6 +799,9 @@ def integrate_field(
     de ``speed_ms=0`` e acelera pela propria fisica, como um grid real. O default
     ``False`` preserva a largada de regime do ADR 0010 (inicia no teto do ponto
     de partida), usada por ``integrate_single_car`` e pelos testes das fatias.
+
+    ``safety_car``, quando fornecido, e movido a cada passo e limita o ritmo de
+    quem esta na fila; seus retardatarios autorizados saem para o lado e passam.
 
     Com ``pit_lane``, um ``pit_request`` reserva a entrada absoluta do carro.
     Os boxes têm movimento separado, fila, serviço e reinserção por folga. O
@@ -845,12 +863,30 @@ def integrate_field(
         projected_poses = {c.driver_id: _projected_rectangle(track, c, c.distance_m)
                            for c in cars if c.pit_state is None and not c.retired}
         by_distance = sorted((c for c in cars if c.pit_state is None), key=lambda c: c.distance_m)
+        if safety_car is not None:
+            safety_car.advance(cars, dt_s, race_distance)
+        if red_flag is not None:
+            red_flag.advance(dt_s, safety_car)
         # Ordem fisica no anel, da frente para tras, inclusive em dobragens:
         # cada seguidor reage a posicao ja atualizada do carro a sua frente.
         for car in _front_to_back(cars, lap_length, race_distance):
             if car.retired or car.distance_m >= race_distance:
                 continue
             physics, cum, ceiling = plan_by_id[car.driver_id]
+            red = red_flag is not None and red_flag.active
+            car.control_limit = 1.0
+            if car.red_flag_visit:
+                red_flag.move_in_pit(car, dt_s)
+                completed = int(car.distance_m // lap_length)
+                if on_lap_complete is not None and completed > laps_done[car.driver_id]:
+                    laps_done[car.driver_id] = completed
+                    if completed <= total_laps:
+                        on_lap_complete(car, completed)
+                if car.pit_state is None:
+                    projected_poses[car.driver_id] = _projected_rectangle(track, car, car.distance_m)
+                continue
+            if red:
+                red_flag.request_entry(car)
             if car.pit_state is not None:
                 assert pit_lane is not None
                 _advance_pit_lane(
@@ -875,12 +911,45 @@ def integrate_field(
             start_lateral = car.lateral_m
             car_lap = int(car.distance_m // lap_length) + 1
             neutralized = neutralized_lap is not None and neutralized_lap(car_lap)
+            unlapping = False
+            if safety_car is not None:
+                unlapping = safety_car.unlapping(car)
+                neutralized = safety_car.holds_position(car) or neutralized
+            neutralized = red or neutralized
 
             # (1) decisao de faixa: tenta passar quem segura, senao volta ao centro.
             # Sob neutralizacao a fila se mantem: o carro converge ao centro e
             # nao busca ultrapassagem, como atras do Safety Car.
             usable = track.bounds_at(car.distance_m).usable_m
-            if neutralized:
+            if unlapping:
+                # Unica ultrapassagem sob safety car: sai da fila enquanto ha
+                # alguem logo a frente nela.
+                p = safety_car.parameters
+                busy = any(
+                    other is not car
+                    and not other.retired
+                    and other.pit_state is None
+                    and not safety_car.unlapping(other)
+                    and (
+                        _signed_gap(car.distance_m, other.distance_m, lap_length)
+                        > -(car.length_m + other.length_m)
+                    )
+                    and _signed_gap(car.distance_m, other.distance_m, lap_length)
+                    < p.unlap_pull_out_m
+                    for other in cars
+                )
+                car.overtaking = None
+                car.target_lateral_m = (
+                    usable * p.unlap_lateral_fraction if busy else 0.0
+                )
+            elif red and not (
+                red_flag.phase in (PITTING, UNLAPPING) and car.pit_request is not None
+                and car.pit_request.entry_distance_m - car.distance_m
+                <= pit_parameters.approach_distance_m
+            ):
+                car.overtaking = None
+                car.target_lateral_m = red_flag.lateral_target_m(car, usable)
+            elif neutralized and not red:
                 car.overtaking = None
                 car.target_lateral_m = 0.0
             elif (
@@ -917,11 +986,15 @@ def integrate_field(
                 # lado dos boxes, sem disputar posicao, ate o fim do trecho.
                 car.overtaking = None
                 car.target_lateral_m = car.pit_merge_lateral_m
-            elif standing_start and car.distance_m < (
+            elif standing_start and car.distance_m - car.start_line_m < (
                 ASSUMED_START_STRAIGHT_M
                 + ASSUMED_START_STRAIGHT_SPREAD_M
                 * _driver_fraction(car.driver_id, "start")
             ):
+                car.overtaking = None
+                car.target_lateral_m = car.lateral_m
+            elif yellow_zones is not None and yellow_zones.inside(car.distance_m):
+                # Amarela: mantem a faixa em que esta, sem tentar passar.
                 car.overtaking = None
                 car.target_lateral_m = car.lateral_m
             else:
@@ -966,6 +1039,15 @@ def integrate_field(
                     target,
                     pit_entry_speed + (target - pit_entry_speed) * (dist_to_entry / 80.0)
                 )
+            own_target = target
+            if red:
+                target = red_flag.target_speed_ms(car, target, safety_car)
+            elif safety_car is not None:
+                target = safety_car.target_speed_ms(car, target, cars, race_distance)
+            if yellow_zones is not None and not red:
+                target = yellow_zones.target_speed_ms(car, target, cars)
+            if own_target > 0:
+                car.control_limit = min(1.0, target / own_target)
             speed = car.speed_ms
             if speed < target:
                 car.speed_ms = min(target, speed + physics.accel_limit_ms2(speed) * dt_s)
@@ -990,6 +1072,8 @@ def integrate_field(
                 pose_cache=projected_poses,
             )
             car.lateral_m = lateral
+            if red:
+                proposed = red_flag.limit_distance_m(car, proposed)
             if proposed < start_distance + car.speed_ms * dt_s - 1e-7:
                 car.speed_ms = min(car.speed_ms, max(0.0, (proposed-start_distance)/dt_s))
             request = car.pit_request
@@ -1029,6 +1113,10 @@ def integrate_field(
                     continue
                 car.target_lateral_m = car.lateral_m
                 car.overtaking = None
+                if red:
+                    car.speed_ms = min(car.speed_ms, pit_parameters.speed_limit_kmh / 3.6)
+                    red_flag.enter(car)
+                    continue
                 car.pit_state = PitLaneState()
                 car.speed_ms = min(car.speed_ms, pit_parameters.speed_limit_kmh / 3.6)
                 if on_pit_event is not None:
@@ -1065,7 +1153,7 @@ def integrate_field(
         # A supressao e por par (dentro de ``_resolve_collisions``): vale
         # enquanto QUALQUER dos dois ainda esta na zona, para um retardatario
         # agrupado nao colidir so porque o lider ja saiu dela.
-        field_neutralized = neutralized_lap is not None and any(
+        field_neutralized = (red_flag is not None and red_flag.active) or neutralized_lap is not None and any(
             neutralized_lap(int(c.distance_m // lap_length) + 1)
             for c in cars
             if not c.retired and c.distance_m < race_distance
@@ -1411,7 +1499,10 @@ def _resolve_collisions(
             a, b = active[i], active[j]
             if a.retired or b.retired:
                 continue
-            if a.distance_m < start_zone_m or b.distance_m < start_zone_m:
+            if (
+                a.distance_m - a.start_line_m < start_zone_m
+                or b.distance_m - b.start_line_m < start_zone_m
+            ):
                 continue
             pa, pb = poses[a.driver_id], poses[b.driver_id]
             if track is None and lap_length_m is not None:
@@ -1714,6 +1805,28 @@ def _nearest_ahead_same_lane(
     return best
 
 
+def _limited_breakdown(car: CarSpaceState) -> dict | None:
+    """Cobre de ``race_control`` o que o limite do passo tira do ritmo proprio.
+
+    Sem isso a perda aparece no painel como aceleracao/freio. So afeta o relato:
+    o movimento ja usou o alvo limitado.
+    """
+
+    breakdown = car.speed_breakdown
+    if breakdown is None or car.control_limit >= 1.0:
+        return breakdown
+    scale = breakdown["speed_scale"]
+    shares = dict(breakdown["delta_shares"])
+    shares["race_control"] = round(
+        shares.get("race_control", 0.0) + scale * (1.0 - car.control_limit), 6
+    )
+    return {
+        **breakdown,
+        "speed_scale": round(scale * car.control_limit, 6),
+        "delta_shares": shares,
+    }
+
+
 def _frozen(car: CarSpaceState) -> CarSpaceState:
     """Copia imutavel do estado, para o retrato nao mudar nos passos seguintes."""
 
@@ -1734,6 +1847,7 @@ def _frozen(car: CarSpaceState) -> CarSpaceState:
         fuel_kg=car.fuel_kg,
         tyre_wear_laps=car.tyre_wear_laps,
         contact_damage=car.contact_damage,
-        speed_breakdown=car.speed_breakdown,
+        speed_breakdown=_limited_breakdown(car),
+        control_limit=car.control_limit,
         team_name=car.team_name,
     )

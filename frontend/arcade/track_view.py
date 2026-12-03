@@ -16,7 +16,10 @@ from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
 from frontend.arcade.configuration_state import PlannedRace
 from frontend.arcade.drawing import draw_rounded_panel
 from frontend.arcade.menu_decor import fill_convex
-from frontend.arcade.race_control_feed import RaceControlFeed
+from frontend.arcade.race_control_feed import (
+    RaceControlFeed,
+    safety_car_position,
+)
 from frontend.arcade.race_launcher import LaunchOutcome
 from frontend.arcade.race_playback import RacePlayback, track_condition_label
 from frontend.arcade.theme import (
@@ -74,7 +77,7 @@ _PIT_LANE_CLEARANCE_PX = 10.0
 # (sem "L" de 90 graus). Fica dentro do avanco que o motor ja reserva (ramp
 # offset de 60 m por ponta em circuitos longos).
 # Rampa longa: a faixa se separa da pista devagar, sem "comecar do nada".
-_PIT_LANE_RAMP_M = 80.0
+_PIT_LANE_RAMP_M = 130.0
 # Espessura (px) da linha de borda do asfalto, em ``_ensure_lane_geometry``.
 _TRACK_EDGE_LINE_PX = 1.1
 
@@ -193,6 +196,7 @@ _RETIREMENT_LABEL = {
     "CRASH": "BATIDA",
     "MECHANICAL": "QUEBRA",
     "FUEL": "SEM COMB.",
+    "WEATHER": "RODOU",
 }
 _GAINED_COLOR = (70, 211, 142)
 _LOST_COLOR = (255, 112, 112)
@@ -1452,11 +1456,18 @@ class TrackView(arcade.View):
         # asfalto, e a folga em px fica constante em relacao a borda.
         width_m = self._space_2d.get("width_m", 12.0)
         car_w = self._space_2d.get("car_width_m", 2.0)
-        profile = self._space_2d.get("width_profile_m") or (width_m,)
-        # Os boxes se afastam da parte mais larga; o carro entra neles pela
-        # largura local da entrada, a mesma que o motor usa.
+        # Os boxes se afastam da parte mais larga DO TRECHO DELES (um alargamento
+        # do outro lado da volta os jogaria longe e deixaria as rampas bruscas);
+        # o carro entra pela largura local da entrada, a mesma que o motor usa.
+        span_m = (self._pit_exit_m - self._pit_entry_m) % self._lap_length
         half_px = max(self._lane_floor, width_m * lane_px) / 2.0
-        half_px *= max(1.0, max(profile) / width_m)
+        half_px *= max(
+            1.0,
+            max(
+                TrackView._width_ratio(self, self._pit_entry_m + span_m * k / 20)
+                for k in range(21)
+            ),
+        )
         # As PONTAS do caminho comecam EXATAMENTE onde o motor deixa o carro ao
         # chegar: ele desloca a lateral para ``entry_side * usable * 0.75`` (m)
         # nos 60 m antes da entrada, com avanco real, e a trajetoria carrega
@@ -1545,8 +1556,11 @@ class TrackView(arcade.View):
             body_off + 2.0,
         )
 
+        # A tolerancia cobre o proprio trecho: numa curva suave, o ponto deslocado
+        # de ``edge_off`` pela normal do vertice fica uma fracao de px mais perto
+        # da polilinha, e sem ela a faixa mergulhava no asfalto (Jeddah).
         def fits(d: float, off: float) -> bool:
-            return _min_dist_to_segments(at(d, off), segs) >= edge_off
+            return _min_dist_to_segments(at(d, off), segs) >= edge_off - 0.5
 
         feasible = []
         for d, b in zip(dists, base):
@@ -1834,6 +1848,12 @@ class TrackView(arcade.View):
                     "contact_events_2d", []
                 )
                 self._race["retirement_log"] = race_control.get("retirement_log", [])
+                for key in (
+                    "race_control_timeline",
+                    "safety_car_2d",
+                    "yellow_zones",
+                ):
+                    self._race[key] = race_control.get(key, [])
             if pit_events is not None:
                 # As entradas "Box: ..." do feed vem de ``pit_stop_events``.
                 self._race["pit_stop_events"] = list(pit_events)
@@ -2479,6 +2499,80 @@ class TrackView(arcade.View):
             if half_wid >= 1.5:
                 arcade.draw_polygon_outline(corners, (12, 14, 18), 1.0)
 
+    def _draw_yellow_zones(self, screen) -> None:
+        """Faixa e bordas amarelas no trecho de cada zona vigente no instante.
+
+        O preenchimento existe porque a borda normal da pista ja e amarelada.
+        """
+
+        t_ms = self._elapsed
+        lane_px = self._lane_scale_px(screen)
+        if not lane_px:
+            return
+        for zone in self._race.get("yellow_zones") or ():
+            end = zone.get("end_ms")
+            if t_ms < zone["start_ms"] or (end is not None and t_ms >= end):
+                continue
+            half_m = self._track_half_px(screen) / lane_px
+            steps = 40
+            edges = []
+            for side in (-1.0, 1.0):
+                points = []
+                for k in range(steps + 1):
+                    d = zone["start_ring_m"] + zone["length_m"] * k / steps
+                    lateral = side * half_m * self._width_ratio(d)
+                    points.append(
+                        self._space_pos_at(screen, lane_px, d, lateral)[:2]
+                    )
+                edges.append(points)
+            # Um quadrilatero por passo: a faixa inteira nao e um poligono convexo.
+            right, left = edges
+            for k in range(steps):
+                arcade.draw_polygon_filled(
+                    (right[k], right[k + 1], left[k + 1], left[k]), (255, 214, 0, 90)
+                )
+            for points in edges:
+                arcade.draw_line_strip(points, (255, 214, 0), 3.0)
+
+    def _draw_safety_car(self, screen) -> None:
+        """Safety car: carro claro com giroflex ambar, fora da classificacao."""
+
+        position = safety_car_position(
+            self._race.get("safety_car_2d") or (), self._elapsed, self._lap_length
+        )
+        if position is None:
+            return
+        distance, pit_distance = position
+        space = self._space_2d
+        half_len, half_wid = _car_half_size_px(
+            space.get("car_length_m", 5.0),
+            space.get("car_width_m", 2.0),
+            self._lane_px,
+        )
+        if pit_distance is not None and self._pit_screen:
+            x, y, nx, ny = self._pit_pos_at(pit_distance)
+        elif distance is not None:
+            x, y, nx, ny = self._space_pos_at(screen, self._lane_px, distance, 0.0)
+        else:
+            return
+        tx, ty = -ny, nx
+        corners = [
+            (x + tx * half_len * a + nx * half_wid * b,
+             y + ty * half_len * a + ny * half_wid * b)
+            for a, b in ((1, 1), (1, -1), (-1, -1), (-1, 1))
+        ]
+        fill_convex(corners, (240, 242, 246))
+        arcade.draw_polygon_outline(corners, (12, 14, 18), 1.0)
+        # Pisca duas vezes por segundo no tempo da corrida.
+        if int(self._elapsed / 250) % 2 == 0:
+            arcade.draw_circle_filled(x, y, max(2.0, half_wid * 0.8), (255, 176, 0))
+        text = getattr(self, "_safety_car_text", None)
+        if text is None:
+            text = self._safety_car_text = arcade.Text(
+                "SC", 0, 0, (255, 176, 0), 10, bold=True, anchor_x="center"
+            )
+        self._draw_label(text, x, y + max(half_len, half_wid) + 4)
+
     def _driver_surname(self, driver_id: str) -> str:
         name = self._playback.car(driver_id).name
         return name.split()[-1].upper() if name else driver_id
@@ -2545,7 +2639,7 @@ class TrackView(arcade.View):
             self._title.text = self._circuit
             self._draw_label(self._title, 20, height - 40)
 
-            status = self._feed.status_on_lap(self._current_lap())
+            status = self._feed.status_at(self._current_lap(), self._elapsed)
             track_color = (
                 _TRACK_TINT.get(status.status, TRACK_EDGE_COLOR)
                 if status
@@ -2577,7 +2671,9 @@ class TrackView(arcade.View):
                         arcade.draw_circle_filled(sx, sy, 3, (245, 197, 66))
                 self._draw_track_2d(screen, track_color)
                 self._draw_start_finish_line(screen)
+                self._draw_yellow_zones(screen)
                 self._draw_cars_2d(screen)
+                self._draw_safety_car(screen)
             else:
                 arcade.draw_line_strip([*screen, screen[0]], track_color, 2)
                 self._draw_start_finish_line(screen)

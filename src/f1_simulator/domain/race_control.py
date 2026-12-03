@@ -134,6 +134,9 @@ class RaceControlParameters:
     mechanical_no_intervention_probability: float = 0.65
     mechanical_yellow_probability: float = 0.25
     mechanical_vsc_probability: float = 0.10
+    #: Zero por padrao: so o usuario liga SC ou vermelha por quebra.
+    mechanical_sc_probability: float = 0.0
+    mechanical_red_probability: float = 0.0
     yellow_duration_laps: int = 1
     vsc_min_duration_laps: int = 1
     vsc_max_duration_laps: int = 3
@@ -177,6 +180,8 @@ class RaceControlParameters:
             "mechanical_no_intervention_probability",
             "mechanical_yellow_probability",
             "mechanical_vsc_probability",
+            "mechanical_sc_probability",
+            "mechanical_red_probability",
             "solo_crash_probability_per_car_lap",
         )
         for name in probability_names:
@@ -195,6 +200,8 @@ class RaceControlParameters:
             self.mechanical_no_intervention_probability
             + self.mechanical_yellow_probability
             + self.mechanical_vsc_probability
+            + self.mechanical_sc_probability
+            + self.mechanical_red_probability
         )
         if not isclose(mechanical_total, 1.0, abs_tol=1e-12):
             raise ValueError("probabilidades de falha mecanica devem somar 1")
@@ -577,6 +584,33 @@ def step(
     return new_state, tuple(events)
 
 
+def respond(
+    state: RaceControlState,
+    incidents: tuple[Incident, ...] | list[Incident],
+    rng: RandomSource,
+    params: RaceControlParameters,
+    lap: int,
+) -> tuple[RaceControlState, tuple[RaceControlEvent, ...]]:
+    """Responda a incidentes no instante em que ocorrem, sem consumir volta.
+
+    Usado pelo motor 2D. Mesmos sorteios e regras de gravidade de ``step``;
+    quando a resposta nao supera nem prolonga o estado vigente, ele e devolvido
+    intacto.
+    """
+
+    if not incidents:
+        return state, ()
+    new_state, events = step(state, incidents, rng, params, lap)
+    changed = any(
+        event["type"].startswith("race_control_")
+        and event["type"] != "race_control_ended"
+        for event in events
+    )
+    if changed:
+        return new_state, events
+    return state, tuple(e for e in events if e["type"] == "incident_response")
+
+
 def _neutral_effects() -> LapEffects:
     return LapEffects(
         lap_time_factor=1.0,
@@ -703,13 +737,25 @@ def _response_for_incident(
         + params.mechanical_yellow_probability
     ):
         return _RequestedResponse(YELLOW, params.yellow_duration_laps, incident)
-    duration = _draw_duration(
-        rng,
-        f"{label_base}:duration",
-        params.vsc_min_duration_laps,
-        params.vsc_max_duration_laps,
+    vsc_limit = (
+        params.mechanical_no_intervention_probability
+        + params.mechanical_yellow_probability
+        + params.mechanical_vsc_probability
     )
-    return _RequestedResponse(VSC, duration, incident)
+    # Sem SC nem vermelha, tudo o que sobra e VSC, inclusive o sorteio 1.0.
+    sc, red = params.mechanical_sc_probability, params.mechanical_red_probability
+    if response_draw < vsc_limit or (sc == 0.0 and red == 0.0):
+        status, low, high = (
+            VSC, params.vsc_min_duration_laps, params.vsc_max_duration_laps
+        )
+    elif response_draw < vsc_limit + sc or red == 0.0:
+        status, low, high = (
+            SC, params.sc_min_duration_laps, params.sc_max_duration_laps
+        )
+    else:
+        return _RequestedResponse(RED, params.red_duration_laps, incident)
+    duration = _draw_duration(rng, f"{label_base}:duration", low, high)
+    return _RequestedResponse(status, duration, incident)
 
 
 def _draw(rng: RandomSource, label: str) -> float:

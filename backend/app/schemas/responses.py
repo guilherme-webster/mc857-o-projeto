@@ -129,12 +129,48 @@ class WeatherSegmentRequest(BaseModel):
     rain: Literal["dry", "light_rain", "heavy_rain"]
 
 
+class IncidentMultipliersRequest(BaseModel):
+    contact: float = Field(default=1.0, ge=0, le=10)
+    spin: float = Field(default=1.0, ge=0, le=10)
+    mechanical: float = Field(default=1.0, ge=0, le=10)
+
+
+class CrashResponseRequest(BaseModel):
+    red: float = Field(ge=0, le=100)
+    sc: float = Field(ge=0, le=100)
+    vsc: float = Field(ge=0, le=100)
+    yellow: float = Field(ge=0, le=100)
+
+    @model_validator(mode="after")
+    def _sums_to_100(self) -> CrashResponseRequest:
+        if abs(self.red + self.sc + self.vsc + self.yellow - 100) > 1e-6:
+            raise ValueError("crash_response must add up to 100")
+        return self
+
+
+class MechanicalResponseRequest(BaseModel):
+    red: float = Field(ge=0, le=100)
+    sc: float = Field(ge=0, le=100)
+    vsc: float = Field(ge=0, le=100)
+    yellow: float = Field(ge=0, le=100)
+    none: float = Field(ge=0, le=100)
+
+    @model_validator(mode="after")
+    def _sums_to_100(self) -> MechanicalResponseRequest:
+        if abs(self.red + self.sc + self.vsc + self.yellow + self.none - 100) > 1e-6:
+            raise ValueError("mechanical_response must add up to 100")
+        return self
+
+
 class RaceSetupRequest(BaseModel):
     total_laps: int = Field(ge=1, le=200)
     track_id: str | None = None
     weather: list[WeatherSegmentRequest] = Field(default_factory=list)
     tournament_seed: int | None = Field(default=None, ge=0, le=2**53 - 1)
     stage_index: int = Field(default=0, ge=0)
+    incidents: IncidentMultipliersRequest | None = None
+    crash_response: CrashResponseRequest | None = None
+    mechanical_response: MechanicalResponseRequest | None = None
 
     @model_validator(mode="after")
     def _validate_weather(self) -> RaceSetupRequest:

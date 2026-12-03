@@ -35,6 +35,9 @@ from frontend.arcade.configuration_state import (
     WEATHER_OPTIONS,
     ConfigurationFormData,
     ConfigurationFormError,
+    CrashResponseChances,
+    IncidentChances,
+    MechanicalResponseChances,
     PlannedRace,
     SessionConfiguration,
     SimulationPlan,
@@ -200,6 +203,9 @@ class ParametersView(UIView):
         self._selected_track_ids: list[str] = []
         self._track_configurations: dict[str, ConfigurationFormData] = {}
         self._session_configurations: dict[str, SessionConfiguration] = {}
+        self._incident_chances: dict[str, IncidentChances] = {}
+        self._crash_responses: dict[str, CrashResponseChances] = {}
+        self._mechanical_responses: dict[str, MechanicalResponseChances] = {}
         self.rules = TournamentRules()
         self._sequence_scroll_index = 0
         self._catalog_error: str | None = None
@@ -704,6 +710,13 @@ class ParametersView(UIView):
                             1, self._track_configurations[circuit_id].laps
                         ),
                     ),
+                    incidents=self._incident_chances.get(circuit_id, IncidentChances()),
+                    crash_response=self._crash_responses.get(
+                        circuit_id, CrashResponseChances()
+                    ),
+                    mechanical_response=self._mechanical_responses.get(
+                        circuit_id, MechanicalResponseChances()
+                    ),
                 )
                 for circuit_id in self._selected_track_ids
             ),
@@ -955,6 +968,9 @@ class ParametersView(UIView):
         self._selected_track_ids.clear()
         self._track_configurations.clear()
         self._session_configurations.clear()
+        self._incident_chances.clear()
+        self._crash_responses.clear()
+        self._mechanical_responses.clear()
         self.rules = TournamentRules()
         self.tournament_name_input.text = self.rules.name
         self._name_caret = len(self.rules.name)
@@ -1033,6 +1049,11 @@ class ParametersView(UIView):
                 track_name=track["name"],
                 stage_index=stage_index,
                 session=self._session_configurations.get(track["circuit_id"]),
+                incidents=self._incident_chances.get(track["circuit_id"]),
+                crash_response=self._crash_responses.get(track["circuit_id"]),
+                mechanical_response=self._mechanical_responses.get(
+                    track["circuit_id"]
+                ),
             )
         )
 
@@ -1062,6 +1083,9 @@ class ParametersView(UIView):
         self._editing_laps = False
         catalog = {track["circuit_id"]: track for track in self._tracks}
         for circuit_id in self._selected_track_ids:
+            self._incident_chances.pop(circuit_id, None)
+            self._crash_responses.pop(circuit_id, None)
+            self._mechanical_responses.pop(circuit_id, None)
             default = self._fresh_configuration(catalog[circuit_id])
             self._track_configurations[circuit_id] = default
             session = self._session_configurations.get(circuit_id)
@@ -1076,6 +1100,27 @@ class ParametersView(UIView):
         """Preserve session settings when returning from the per-race screen."""
 
         self._session_configurations[circuit_id] = session
+
+    def accept_incident_chances(
+        self, circuit_id: str, incidents: IncidentChances
+    ) -> None:
+        """Guarde os multiplicadores de incidente escolhidos para a etapa."""
+
+        self._incident_chances[circuit_id] = incidents
+
+    def accept_crash_response(
+        self, circuit_id: str, response: CrashResponseChances
+    ) -> None:
+        """Guarde as porcentagens de resposta a acidente da etapa."""
+
+        self._crash_responses[circuit_id] = response
+
+    def accept_mechanical_response(
+        self, circuit_id: str, response: MechanicalResponseChances
+    ) -> None:
+        """Guarde as porcentagens de resposta a quebra da etapa."""
+
+        self._mechanical_responses[circuit_id] = response
 
     def open_weather_configuration(self) -> None:
         """Keep the former navigation entry compatible during the UI migration."""

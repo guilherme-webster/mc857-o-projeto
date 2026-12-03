@@ -527,12 +527,18 @@ def run_grid(
     weather,
     tournament_seed=None,
     stage_index=0,
+    incidents=None,
+    crash_response=None,
+    mechanical_response=None,
     on_progress=None,
     on_trajectory_chunk=None,
     on_meta=None,
     cancellation=None,
 ):
     from f1_simulator.application.run_grid_simulation import (
+        CrashResponse,
+        IncidentMultipliers,
+        MechanicalResponse,
         RaceSetup,
         run_grid_simulation,
     )
@@ -565,6 +571,11 @@ def run_grid(
         weather=segments,
         tournament_seed=tournament_seed,
         stage_index=stage_index,
+        incidents=IncidentMultipliers(**(incidents or {})),
+        crash_response=CrashResponse(**crash_response) if crash_response else None,
+        mechanical_response=(
+            MechanicalResponse(**mechanical_response) if mechanical_response else None
+        ),
     )
     rng = SeededRandomSource(seed).spawn("race")
     car_presets, car_preset_disclaimer, car_overrides = _car_presets()

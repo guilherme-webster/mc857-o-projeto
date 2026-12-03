@@ -22,6 +22,9 @@ from typing import Protocol
 from frontend.arcade import track_client
 from frontend.arcade.configuration_state import (
     ConfigurationFormData,
+    CrashResponseChances,
+    IncidentChances,
+    MechanicalResponseChances,
     PlannedRace,
     SessionConfiguration,
     SimulationPlan,
@@ -273,6 +276,13 @@ def _planned(stage: dict) -> PlannedRace:
         stage["name"],
         configuration,
         None if session is None else SessionConfiguration(**session),
+        IncidentChances(**((stage.get("setup") or {}).get("incidents") or {})),
+        CrashResponseChances(
+            **((stage.get("setup") or {}).get("crash_response") or {})
+        ),
+        MechanicalResponseChances(
+            **((stage.get("setup") or {}).get("mechanical_response") or {})
+        ),
     )
 
 

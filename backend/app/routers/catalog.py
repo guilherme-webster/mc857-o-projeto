@@ -139,6 +139,14 @@ def run_grid(request: RunGridRequest) -> dict:
     if request.setup.tournament_seed is not None or request.setup.stage_index != 0:
         arguments["tournament_seed"] = request.setup.tournament_seed
         arguments["stage_index"] = request.setup.stage_index
+    if request.setup.incidents is not None:
+        arguments["incidents"] = request.setup.incidents.model_dump()
+    if request.setup.crash_response is not None:
+        arguments["crash_response"] = request.setup.crash_response.model_dump()
+    if request.setup.mechanical_response is not None:
+        arguments["mechanical_response"] = (
+            request.setup.mechanical_response.model_dump()
+        )
     return catalog.run_grid(**arguments)
 
 
@@ -183,6 +191,14 @@ def run_grid_stream(
     if request.setup.tournament_seed is not None or request.setup.stage_index != 0:
         arguments["tournament_seed"] = request.setup.tournament_seed
         arguments["stage_index"] = request.setup.stage_index
+    if request.setup.incidents is not None:
+        arguments["incidents"] = request.setup.incidents.model_dump()
+    if request.setup.crash_response is not None:
+        arguments["crash_response"] = request.setup.crash_response.model_dump()
+    if request.setup.mechanical_response is not None:
+        arguments["mechanical_response"] = (
+            request.setup.mechanical_response.model_dump()
+        )
 
     cancellation = Cancellation()
     if x_run_id is not None:

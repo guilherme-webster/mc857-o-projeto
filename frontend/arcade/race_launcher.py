@@ -23,11 +23,14 @@ comeca na volta escolhida.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Protocol
 
 from frontend.arcade import track_client
 from frontend.arcade.configuration_state import (
+    CrashResponseChances,
+    IncidentChances,
+    MechanicalResponseChances,
     PlannedRace,
     SimulationPlan,
     TournamentRules,
@@ -132,6 +135,12 @@ def run_setup(
         "track_id": planned.circuit_id,
         "weather": weather,
     }
+    if planned.incidents != IncidentChances():
+        setup["incidents"] = asdict(planned.incidents)
+    if planned.crash_response != CrashResponseChances():
+        setup["crash_response"] = asdict(planned.crash_response)
+    if planned.mechanical_response != MechanicalResponseChances():
+        setup["mechanical_response"] = asdict(planned.mechanical_response)
     if tournament_seed is not None:
         setup["tournament_seed"] = tournament_seed
         setup["stage_index"] = stage_index

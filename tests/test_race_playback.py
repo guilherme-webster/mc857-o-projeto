@@ -11,7 +11,7 @@ from f1_simulator.application.run_grid_simulation import (
 )
 from f1_simulator.domain.driver_attributes import ATTRIBUTE_FIELDS, DriverAttributes
 from f1_simulator.domain.random_source import SeededRandomSource
-from frontend.arcade.race_playback import RacePlayback
+from frontend.arcade.race_playback import CarTimeline, RacePlayback
 from tests.fuel_support import fuel_parameters
 from tests.geometry_support import fixture_geometry
 from tests.model_support import parameters
@@ -101,6 +101,23 @@ class RacePlaybackInterpolationTest(unittest.TestCase):
     def test_start_order_ties_break_by_first_lap_end(self) -> None:
         rows = self.playback.standings(0.0)
         self.assertEqual([row.driver_id for row in rows], ["B", "A"])
+
+
+class SpeedSharesInterpolationTest(unittest.TestCase):
+    def test_shares_keep_matching_the_scale_between_samples(self):
+        # Entrada na zona amarela: a escala cai de uma amostra para a outra.
+        def point(t, scale):
+            shares = {"race_control": 1.0 - scale}
+            return [t, t / 20, 0.0, 200.0, None, None, None, scale, shares, 1.0]
+
+        car = CarTimeline(
+            "a", "A", (), False, trajectory=(point(0.0, 0.9), point(200.0, 0.3))
+        )
+
+        spatial = car.spatial_at(100.0)
+
+        self.assertAlmostEqual(spatial.speed_scale, 0.6)
+        self.assertAlmostEqual(spatial.delta_shares["race_control"], 0.4)
 
 
 class RacePlaybackRetirementTest(unittest.TestCase):

@@ -144,6 +144,28 @@ class FuelAwareDecisionTest(unittest.TestCase):
         self.assertLessEqual(long, fuel_plan.parameters.max_fuel_kg)
 
 
+class PointlessFuelStopTest(unittest.TestCase):
+    def test_grams_short_with_fresh_tyres_do_not_bring_the_car_in(self) -> None:
+        # Caso de Marina Bay: faltavam menos de 0,1 kg pela queima nominal e o
+        # carro voltava aos boxes uma volta depois, sem abastecer nada.
+        burn = plan().burn_kg_per_lap
+        reserve = plan().parameters.finish_reserve_kg
+        fuel_kg = burn * 40 + reserve - 0.08
+        decision = strategy().decide(state(2, 41, fuel_kg, compound="HARD"))
+        self.assertFalse(decision.pit)
+
+    def test_planned_fuel_stop_always_adds_fuel(self) -> None:
+        burn = plan().burn_kg_per_lap
+        for lap in range(2, 38):
+            for short in (2.0, 10.0, 30.0):
+                fuel_kg = burn * (41 - lap) - short
+                if fuel_kg <= 3 * burn:
+                    continue
+                decision = strategy().decide(state(lap, 40, fuel_kg))
+                if decision.pit and "planejada" in (decision.reason or ""):
+                    self.assertGreater(decision.refuel_kg, 0.0)
+
+
 class FuelTraitDrawTest(unittest.TestCase):
     def test_draws_are_reproducible_and_bounded(self) -> None:
         first = draw_fuel_traits(1.2, SeededRandomSource(4), "strategy:fuel:a")

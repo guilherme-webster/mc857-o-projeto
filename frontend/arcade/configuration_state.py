@@ -257,6 +257,76 @@ class SessionConfiguration:
             raise ConfigurationFormError("modo de largada desconhecido")
 
 
+#: Posicoes dos sliders de incidentes (multiplicadores do risco do motor).
+INCIDENT_STEPS = (0.0, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0)
+
+
+@dataclass(frozen=True, slots=True)
+class IncidentChances:
+    """Multiplicador da chance de cada incidente em uma etapa (1.0 = padrao)."""
+
+    contact: float = 1.0
+    spin: float = 1.0
+    mechanical: float = 1.0
+
+
+#: Resposta a um acidente, na ordem em que os sliders aparecem.
+CRASH_RESPONSE_KEYS = ("red", "sc", "vsc", "yellow")
+
+
+@dataclass(frozen=True, slots=True)
+class CrashResponseChances:
+    """Porcentagem de cada resposta a um acidente; somam 100.
+
+    Os padroes sao os do motor (``heuristic-race-control-v2``) arredondados.
+    """
+
+    red: int = 10
+    sc: int = 30
+    vsc: int = 15
+    yellow: int = 45
+
+    def with_value(self, key: str, value: int) -> CrashResponseChances:
+        """Fixe ``key`` em ``value`` e reparta o resto na proporcao atual."""
+
+        return _rebalance(self, CRASH_RESPONSE_KEYS, key, value, "yellow")
+
+
+MECHANICAL_RESPONSE_KEYS = ("red", "sc", "vsc", "yellow", "none")
+
+
+@dataclass(frozen=True, slots=True)
+class MechanicalResponseChances:
+    """Porcentagem de cada resposta a uma quebra; somam 100."""
+
+    red: int = 0
+    sc: int = 0
+    vsc: int = 10
+    yellow: int = 25
+    none: int = 65
+
+    def with_value(self, key: str, value: int) -> MechanicalResponseChances:
+        """Fixe ``key`` em ``value`` e reparta o resto na proporcao atual."""
+
+        return _rebalance(self, MECHANICAL_RESPONSE_KEYS, key, value, "none")
+
+
+def _rebalance(chances, keys: tuple[str, ...], key: str, value: int, fallback: str):
+    """Nova reparticao com ``key`` fixo, mantendo o total em 100."""
+
+    value = min(100, max(0, value))
+    others = [k for k in keys if k != key]
+    total = sum(getattr(chances, k) for k in others)
+    rest = 100 - value
+    shares = {
+        k: rest * getattr(chances, k) // total if total else 0 for k in others
+    }
+    # Sobra do arredondamento (ou tudo, se os demais estavam em zero).
+    largest = max(others, key=lambda k: (shares[k], k == fallback))
+    shares[largest] += rest - sum(shares.values())
+    return type(chances)(**{key: value}, **shares)
+
+
 @dataclass(frozen=True, slots=True)
 class PlannedRace:
     """Configuração de uma etapa, independente de corridas históricas."""
@@ -265,6 +335,9 @@ class PlannedRace:
     name: str
     configuration: ConfigurationFormData
     session: SessionConfiguration | None = None
+    incidents: IncidentChances = IncidentChances()
+    crash_response: CrashResponseChances = CrashResponseChances()
+    mechanical_response: MechanicalResponseChances = MechanicalResponseChances()
 
 
 @dataclass(frozen=True, slots=True)

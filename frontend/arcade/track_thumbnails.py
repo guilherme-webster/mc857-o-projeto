@@ -92,6 +92,7 @@ class TrackThumbnails:
                 (left + 2, bottom + LABEL_H, width - 4, height - LABEL_H - 2),
                 padding=6,
                 scale=0.25,
+                service_radius=2,
             )
             track_map.prepare()
         except (ValueError, TypeError):

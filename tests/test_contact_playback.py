@@ -7,12 +7,14 @@ from frontend.arcade.speed_breakdown import SpeedBreakdownReader
 
 
 class ContactPlaybackTest(unittest.TestCase):
-    def test_touch_is_shown_at_its_timestamp_without_a_retirement(self):
+    def test_light_touch_is_hidden_and_damage_appears_at_its_timestamp(self):
         feed = RaceControlFeed({"contact_events_2d": [
-            {"lap": 1, "time_ms": 1000, "driver_ids": ["a", "b"], "kind": "touch"},
+            {"lap": 1, "time_ms": 500, "driver_ids": ["a", "b"], "kind": "touch"},
+            {"lap": 1, "time_ms": 1000, "driver_ids": ["a", "b"], "kind": "damage"},
         ]}, {"a": "A", "b": "B"})
         self.assertEqual(feed.entries_through(0, 999), [])
-        self.assertEqual([e.text for e in feed.entries_through(0, 1000)], ["Toque leve: A x B"])
+        self.assertEqual([e.text for e in feed.entries_through(0, 1000)],
+                         ["Contato com dano: A x B"])
 
     def test_damage_is_not_backdated_or_hidden_as_braking(self):
         race = {

@@ -193,8 +193,8 @@ class RaceSimulation2DTest(unittest.TestCase):
         )
         with patch.object(engine, "ASSUMED_WEATHER_CRASH_BASE_PER_LAP", 0.05):
             result = self.run_plain(seed=3, live_track=live)
-        # Batida na chuva e relatada como acidente em pista (CONTACT).
-        self.assert_stops_inside_the_lap(result, "CONTACT")
+        # Rodada na chuva tem causa propria, distinta do contato entre carros.
+        self.assert_stops_inside_the_lap(result, "WEATHER")
         assert_classification_invariants(self, result, self.ids, PLAIN_LAPS)
         assert_history_invariants(self, result, self.ids, PLAIN_LAPS)
 

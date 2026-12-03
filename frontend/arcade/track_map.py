@@ -79,7 +79,9 @@ class TrackMap:
         *,
         padding: float = 20,
         scale: float = _SCALE,
+        service_radius: float = 3,
     ) -> None:
+        self._service_radius = service_radius
         # Valida o contrato (levanta ``ValueError``) antes de montar o desenho.
         fitted = fit_track_preview(payload, bounds, padding=padding)
         self.lap_length_m = fitted.lap_length_m
@@ -233,7 +235,7 @@ class TrackMap:
         # Mesma ordem da corrida: o asfalto cobre as pontas da pit lane.
         stroke(self.pit_lane_points, (190, 146, 52), self._pit_stroke_px)
         stroke(self.pit_lane_points, (64, 68, 74), self._pit_stroke_px / 2)
-        dot(self.service_point, 3, (245, 197, 66))
+        dot(self.service_point, self._service_radius, (245, 197, 66))
         # Duas passadas: a borda e o que sobra da faixa clara sob o asfalto, o
         # que vale para larguras variaveis e curvas fechadas.
         count = len(self.track_points) - 1  # o ultimo repete o primeiro

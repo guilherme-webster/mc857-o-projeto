@@ -6,7 +6,6 @@ from unittest.mock import patch
 from f1_simulator.adapters.driver_presets_json import load_driver_presets
 from f1_simulator.domain import race_simulation_2d
 from f1_simulator.domain.race_control import (
-    HEURISTIC_RACE_CONTROL,
     SC,
     VSC,
     Incident,
@@ -14,6 +13,7 @@ from f1_simulator.domain.race_control import (
     effects,
 )
 from f1_simulator.domain.random_source import SeededRandomSource
+from f1_simulator.domain.safety_car import ASSUMED_SAFETY_CAR
 from tests.geometry_support import attribute, fixture_geometry
 from tests.race_invariants import entrants
 
@@ -48,7 +48,11 @@ class RaceControlTiming2DTest(unittest.TestCase):
                     "aggression": attrs.aggression,
                 }
             )
-        with patch.object(race_simulation_2d, "step", _forced_step):
+        with (
+            patch.object(race_simulation_2d, "step", _forced_step),
+            # Batidas sorteadas nao podem interferir no experimento.
+            patch.object(race_simulation_2d, "respond", lambda s, *_: (s, ())),
+        ):
             cls.race = race_simulation_2d.simulate_2d_race(
                 entries,
                 fixture_geometry(),
@@ -62,28 +66,20 @@ class RaceControlTiming2DTest(unittest.TestCase):
         status_by_lap = {
             row["lap"]: row["status"] for row in race["race_control_by_lap"]
         }
-        self.assertEqual(
-            [status_by_lap[lap] for lap in range(2, 8)], ["SC"] * 5 + ["GREEN"]
-        )
-        sc_factor = effects(
-            RaceControlState(
-                status=SC, laps_remaining=1, cause=Incident(1, "contact", ("test",))
-            ),
-            HEURISTIC_RACE_CONTROL,
-        ).lap_time_factor
+        # A volta 7 pode seguir sob SC enquanto o carro volta aos boxes.
+        self.assertEqual([status_by_lap[lap] for lap in range(2, 7)], ["SC"] * 5)
+        # Sob SC o ritmo do carro e o de busca; a fila limita o resto.
         cars = race["speed_breakdown"]["cars"]
-        for lap in range(1, 9):
-            expected = sc_factor if 2 <= lap <= 6 else 1.0
-            # Inclui o lider ao cruzar a linha e todos os demais com dados da volta.
-            leader = race["history"][lap - 1]["cars"][0]["driver_id"]
-            self.assertEqual(cars[leader]["laps"][str(lap)]["control_factor"], expected)
+        for lap in range(2, 7):
             seen = [
                 car["laps"][str(lap)]["control_factor"]
                 for car in cars.values()
                 if str(lap) in car["laps"]
             ]
             self.assertGreater(len(seen), 1)
-            self.assertTrue(all(factor == expected for factor in seen), (lap, seen))
+            self.assertEqual(
+                set(seen), {ASSUMED_SAFETY_CAR.catch_up_lap_time_factor}, lap
+            )
 
     def test_forced_safety_car_does_not_give_leader_a_free_lap(self):
         first, second = self.race["history"][1]["cars"][:2]
@@ -134,14 +130,12 @@ class RaceControlTiming2DTest(unittest.TestCase):
                 dt_s=0.2,
             )
         vsc = effects(RaceControlState(status=VSC, laps_remaining=1, cause=cause))
-        for car in race["speed_breakdown"]["cars"].values():
-            for lap, expected in (
-                (1, 1.0),
-                (2, vsc.lap_time_factor),
-                (3, vsc.lap_time_factor),
-                (4, 1.0),
-            ):
-                self.assertEqual(car["laps"][str(lap)]["control_factor"], expected)
+        cars = race["speed_breakdown"]["cars"].values()
+        # O VSC vale no mesmo instante para todos, entao quem ainda fechava a
+        # volta 1 ja a termina neutralizado; as voltas 2 e 4 sao inequivocas.
+        for car in cars:
+            self.assertEqual(car["laps"]["2"]["control_factor"], vsc.lap_time_factor)
+            self.assertEqual(car["laps"]["4"]["control_factor"], 1.0)
 
 
 if __name__ == "__main__":

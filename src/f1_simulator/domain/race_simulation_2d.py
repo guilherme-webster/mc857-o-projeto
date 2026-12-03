@@ -51,19 +51,36 @@ from f1_simulator.domain.pit_lane import (
 from f1_simulator.domain.race_control import (
     GREEN,
     HEURISTIC_RACE_CONTROL,
+    RED,
+    SC,
+    VSC,
+    YELLOW,
     Incident,
     LapEffects,
     RaceControlParameters,
     RaceControlState,
     effects,
+    respond,
     step,
 )
 from f1_simulator.domain.random_source import RandomSource
+from f1_simulator.domain.red_flag import (
+    ASSUMED_RED_FLAG,
+    FORMATION,
+    GRID,
+    RedFlagProcedure,
+)
+from f1_simulator.domain.safety_car import (
+    ASSUMED_SAFETY_CAR,
+    RETURNING,
+    SafetyCar,
+)
 from f1_simulator.domain.spatial_contact import ASSUMED_CONTACT
 from f1_simulator.domain.speed_dynamics import (
     CarPhysics,
     GripLapTimes,
     physics_for,
+    speed_ceiling,
     steady_lap,
 )
 from f1_simulator.domain.strategy import (
@@ -93,6 +110,7 @@ from f1_simulator.domain.track_space import (
     CarSpaceState,
     FieldSample,
     MotionIncrement,
+    _ceiling_at,
     build_track_space,
     integrate_field,
 )
@@ -112,12 +130,14 @@ from f1_simulator.domain.wet_tyres import (
     wear_factor,
     wet_compound_used,
 )
+from f1_simulator.domain.yellow_flag import ASSUMED_YELLOW_ZONE, YellowZones
 
 RUNNING = "RUNNING"
 RETIRED = "RETIRED"
 CONTACT = "CONTACT"
 MECHANICAL = "MECHANICAL"
 FUEL = "FUEL"
+WEATHER = "WEATHER"
 
 #: Chance-base de um carro rodar sozinho por volta com a pista SATURADA (agua
 #: 1,0) e o pneu adequado. O risco real por volta e
@@ -136,7 +156,7 @@ FUEL = "FUEL"
 #: ~3,4). Continua ``assumed``: a corrida molhada e inferida pelo ritmo e a
 #: amostra e pequena (15-25 abandonos).
 ASSUMED_WEATHER_CRASH_BASE_PER_LAP = 0.00045
-WEATHER_CRASH_PARAMETER_VERSION = "assumed-weather-crash-v2"
+WEATHER_CRASH_PARAMETER_VERSION = "assumed-weather-crash-v3"
 
 #: Regra do instante do abandono mecanico e por chuva (ADR 0017). O sorteio
 #: continua por volta, no cruzamento da linha da volta ``n``, com o mesmo
@@ -464,6 +484,8 @@ def simulate_2d_race(
     tyre_temperature: TyreTemperatureParameters | None = ASSUMED_TYRE_TEMPERATURE,
     reliability_by_id: dict[str, float] | None = None,
     mechanical_hazard_per_lap: float = 0.0,
+    contact_risk_multiplier: float = 1.0,
+    spin_risk_multiplier: float = 1.0,
     race_control: RaceControlParameters | None = HEURISTIC_RACE_CONTROL,
     standing_start: bool = True,
     width_m: float | None = None,
@@ -765,6 +787,9 @@ def simulate_2d_race(
                 fuel_kg=start_fuel_kg_by_id.get(did),
                 tyre_wear_laps=0.0 if tyre_active else None,
                 team_name=team_names.get(did, ""),
+                pit_pace=rng.spawn(f"pit-lane-pace:{did}").uniform01(
+                    f"pit-lane-pace:{did}"
+                ),
             )
         )
 
@@ -853,27 +878,48 @@ def simulate_2d_race(
     control_state = RaceControlState()
     control_events: list[dict] = []
     control_by_lap: list[dict] = []
-    # ``LapEffects`` da volta corrente da corrida, aplicado a todos os carros.
-    lap_effects_by_lap: dict[int, LapEffects] = {}
     control_laps_done = 0
+    # Instantes em que o estado da pista mudou, para a tela reagir na hora.
+    control_timeline: list[dict] = []
+    # O primeiro fechamento de volta apos o acionamento nao conta na duracao:
+    # ela vale em voltas completas.
+    skip_control_advance = False
+    safety_car_waits = 0
+    safety_car_series: list[list] = []
+    announced = {"unlap": False, "in": False}
+    yellow_zones = YellowZones(lap_length_m)
+    # Historico das zonas para o replay; ``end_ms`` nulo enquanto vigente.
+    yellow_zone_log: list[dict] = []
+    # Preenchido junto do safety car; so existe com pit lane.
+    red_flag: RedFlagProcedure | None = None
     # Volta mais avancada ja completada por qualquer carro, para o progresso.
     # Independe do controle de prova (``control_laps_done`` so avanca com ele).
     progress_lap_done = 0
 
-    def _status_for_lap(lap_number: int) -> str:
-        """Estado da pista na volta ``lap_number`` para a estratégia."""
+    def _current_effects() -> LapEffects:
+        """Efeitos vigentes agora, iguais para todos os carros.
+
+        Sob safety car o ritmo e o de quem busca a fila; o limite da propria
+        fila vem de ``safety_car``.
+        """
 
         if race_control is None:
-            return GREEN
-        entry = next((row for row in control_by_lap if row["lap"] == lap_number), None)
-        return entry["status"] if entry is not None else GREEN
+            return effects(RaceControlState())
+        eff = effects(control_state, race_control)
+        if control_state.status == SC:
+            eff = replace(
+                eff, lap_time_factor=ASSUMED_SAFETY_CAR.catch_up_lap_time_factor
+            )
+        if control_state.status == YELLOW:
+            # A perda da amarela vem da zona, nao de um desconto na volta toda.
+            eff = replace(eff, lap_time_loss_ms=0.0)
+        return eff
 
     def _neutralized_lap(lap_number: int) -> bool:
-        eff = lap_effects_by_lap.get(lap_number)
-        return eff is not None and eff.neutralized
+        return _current_effects().neutralized
 
     def _lap_effects(lap_number: int) -> LapEffects:
-        return lap_effects_by_lap.get(lap_number) or effects(RaceControlState())
+        return _current_effects()
 
     def _water(lap_number: int) -> float:
         if live_track is not None:
@@ -1188,32 +1234,236 @@ def simulate_2d_race(
     # propria, nao por carro: [t_ms, surface_water, track_temp_c, rubber, humidity_pct].
     _live_track_series: list[list[float]] = []
 
-    def _advance_control(lap: int, incidents: list[Incident]) -> None:
-        """Avance o controle de prova uma volta e registre estado e eventos."""
+    def _record_control(lap: int) -> None:
+        """Registre o estado vigente na volta ``lap`` e a mudanca no tempo."""
 
-        nonlocal control_state
-        if race_control is None:
-            return
-        control_state, lap_events = step(
-            control_state, incidents, rng, race_control, lap
-        )
+        status = control_state.status.value
+        # Na volta apos a paralisacao a pista ja esta atras do safety car.
+        if red_flag is not None and red_flag.phase in (FORMATION, GRID):
+            status = SC.value
+        row = {
+            "lap": lap,
+            "status": status,
+            "restart_lap": control_state.restart_lap,
+        }
+        if control_by_lap and control_by_lap[-1]["lap"] == lap:
+            # Uma neutralizacao curta dentro da volta nao some do registro.
+            if status != GREEN or row["restart_lap"]:
+                control_by_lap[-1] = row
+        else:
+            control_by_lap.append(row)
+        last = control_timeline[-1] if control_timeline else None
+        if (
+            last is None
+            or last["status"] != status
+            or last["restart_lap"] != row["restart_lap"]
+        ):
+            control_timeline.append(
+                {
+                    "time_ms": round(clock_s * 1000.0, 3),
+                    "status": status,
+                    "restart_lap": row["restart_lap"],
+                }
+            )
+
+    def _log_control(lap_events) -> None:
         # Instante simulado em que o controle decidiu: o feed revela a mensagem
-        # nele e a ordena junto dos eventos que ja tem instante (abandonos,
-        # contatos, boxes), em vez de esperar a volta do lider.
+        # nele e a ordena junto dos eventos que ja tem instante.
         control_events.extend(
             {**event, "time_ms": round(clock_s * 1000.0, 3)} for event in lap_events
         )
-        # O estado resultante vale para a PROXIMA volta: e o que o motor por
-        # volta tambem faz (``step`` devolve o estado da volta seguinte).
-        next_lap = lap + 1
-        lap_effects_by_lap[next_lap] = effects(control_state, race_control)
-        control_by_lap.append(
-            {
-                "lap": next_lap,
-                "status": control_state.status.value,
-                "restart_lap": control_state.restart_lap,
-            }
+
+    def _sync_field(previous_status) -> None:
+        """Aplique o estado novo a todos os carros no mesmo instante."""
+
+        status = control_state.status
+        if status != YELLOW:
+            _close_yellow_zones()
+        if status == SC:
+            safety_car.deploy()
+        elif previous_status == SC:
+            if control_state.restart_lap:
+                safety_car.restart(cars)
+            else:
+                safety_car.withdraw()
+        for car in cars:
+            if not car.retired:
+                lap_now = int(car.distance_m // lap_length_m) + 1
+                _apply_scale(car, lap_now)
+        if status in (SC, VSC) and previous_status != status:
+            # A estrategia reage na hora, se ainda da tempo de chegar a entrada.
+            for car in cars:
+                if (
+                    car.retired
+                    or car.pit_state is not None
+                    or car.pit_request is not None
+                    or car.distance_m < 0
+                    or pit_lane is None
+                    or pit_lane.next_entry(car.distance_m) - car.distance_m
+                    <= pit_parameters.approach_distance_m
+                ):
+                    continue
+                _request_pit(car, int(car.distance_m // lap_length_m) + 1)
+
+    def _close_yellow_zones() -> None:
+        yellow_zones.clear()
+        for zone in yellow_zone_log:
+            if zone["end_ms"] is None:
+                zone["end_ms"] = round(clock_s * 1000.0, 3)
+
+    def _open_yellow_zones(incidents) -> None:
+        for incident in incidents:
+            for did in incident.driver_ids:
+                car = cars_by_id.get(did)
+                if car is None:
+                    continue
+                start = yellow_zones.add(car.distance_m)
+                yellow_zone_log.append(
+                    {
+                        "start_ring_m": round(start, 2),
+                        "length_m": yellow_zones.length_m,
+                        "start_ms": round(clock_s * 1000.0, 3),
+                        "end_ms": None,
+                    }
+                )
+
+    def _respond_to_incidents() -> None:
+        """Responda no passo em que o incidente aconteceu."""
+
+        nonlocal control_state, skip_control_advance, safety_car_waits
+        if race_control is None:
+            return
+        lap = control_laps_done + 1
+        incidents = [
+            item for key in list(pending_incidents) for item in pending_incidents.pop(key)
+        ]
+        # Contato: carros que abandonaram por toque viram incidente.
+        for other in cars:
+            if (
+                other.retired
+                and other.driver_id not in retired_seen
+                and other.driver_id not in mechanical_retired
+                and other.driver_id not in fuel_retired
+                and other.driver_id not in weather_retired
+            ):
+                retired_seen.add(other.driver_id)
+                incidents.append(Incident(lap, "contact", (other.driver_id,)))
+        if not incidents:
+            return
+        # Com a corrida ja paralisada, nada novo muda o procedimento.
+        if red_flag is not None and red_flag.active:
+            return
+        incidents = [replace(item, lap=lap) for item in incidents]
+        previous_status = control_state.status
+        new_state, lap_events = respond(
+            control_state, incidents, rng, race_control, lap
         )
+        _log_control(lap_events)
+        # Um incidente novo sob amarela abre a propria zona, mesmo sem mudar o
+        # estado; a resposta "sem bandeira" nao abre nenhuma.
+        if new_state.status == YELLOW and (
+            new_state != control_state or control_state.status == YELLOW
+        ):
+            _open_yellow_zones(incidents)
+        if new_state == control_state:
+            return
+        control_state = new_state
+        skip_control_advance = True
+        safety_car_waits = 0
+        _record_control(lap)
+        _sync_field(previous_status)
+        if control_state.status == RED and previous_status != RED:
+            _start_red_flag()
+
+    def _start_red_flag() -> None:
+        if red_flag is None or not red_flag.start(cars):
+            return
+        # Paradas marcadas e ainda nao iniciadas sao canceladas.
+        for car in cars:
+            if car.pit_state is None and car.pit_request is not None:
+                car.pit_request = None
+                pending_compounds.pop(car.driver_id, None)
+                pending_reasons.pop(car.driver_id, None)
+                pending_refuel.pop(car.driver_id, None)
+
+    def _red_flag_tyres() -> None:
+        """Troca livre de pneus com o carro parado; nao conta como parada."""
+
+        for car in cars:
+            if car.retired or not car.red_flag_visit or not pit_active:
+                continue
+            did = car.driver_id
+            lap = max(1, min(total_laps, int(car.distance_m // lap_length_m) + 1))
+            decision = strategy_by_id[did].decide(_strategy_state(car, lap))
+            if not decision.pit:
+                continue
+            assert decision.compound is not None
+            tyre_by_id[did] = TyreSet(decision.compound, 0)
+            car.tyre_wear_laps = 0.0
+            fitted_at_m[did] = car.distance_m
+            if decision.compound not in compounds_used[did]:
+                compounds_used[did] = (*compounds_used[did], decision.compound)
+            _apply_scale(car, lap)
+            pit_events.append(
+                {
+                    "driver_id": did,
+                    "type": "service_completed",
+                    "time_ms": round(clock_s * 1000, 3),
+                    "compound": decision.compound,
+                    "stops_made": stops_made[did],
+                    "reason": "Bandeira vermelha: troca de pneus",
+                    "lap": lap,
+                }
+            )
+
+    def _red_flag_event(name: str) -> None:
+        nonlocal control_state, skip_control_advance
+        lap = control_laps_done + 1
+        if name == "stopped":
+            _red_flag_tyres()
+        if name == "green":
+            control_state = RaceControlState(restart_lap=True, restart_source=RED)
+            # A linha logo a frente do grid nao encerra a volta de relargada.
+            skip_control_advance = True
+            for car in cars:
+                if not car.retired:
+                    _apply_scale(car, int(car.distance_m // lap_length_m) + 1)
+        if name == "grid":
+            return
+        _log_control(
+            [{"lap": lap, "type": f"red_flag_{name}", "status": control_state.status.value}]
+        )
+        _record_control(lap)
+
+    def _advance_control(lap: int) -> None:
+        """Consuma uma volta da neutralizacao quando o lider fecha ``lap``."""
+
+        nonlocal control_state, skip_control_advance, safety_car_waits
+        if race_control is None:
+            return
+        if red_flag is not None and red_flag.active:
+            # Quem encerra a vermelha e o procedimento, nao a contagem de voltas.
+            _record_control(lap + 1)
+            return
+        if skip_control_advance:
+            skip_control_advance = False
+            _record_control(lap + 1)
+            return
+        previous_status = control_state.status
+        if previous_status == SC and control_state.laps_remaining == 1:
+            # Antes do verde o safety car precisa voltar aos boxes. O limite de
+            # espera evita que uma fila que nunca fecha prenda a corrida.
+            if safety_car.on_track:
+                if safety_car.ready_to_return() or safety_car_waits >= 3:
+                    safety_car.call_in()
+                safety_car_waits += 1
+                _record_control(lap + 1)
+                return
+        control_state, lap_events = step(control_state, [], rng, race_control, lap)
+        _log_control(lap_events)
+        _record_control(lap + 1)
+        if control_state.status != previous_status or control_state.status == GREEN:
+            _sync_field(previous_status)
 
     def _retire_at_point(
         car: CarSpaceState,
@@ -1317,7 +1567,22 @@ def simulate_2d_race(
             and not motion.in_pit
             and car.distance_m >= failure[0]
         ):
-            motion = _retire_at_point(car, motion, *failure)
+            # Sob SC/VSC o ritmo e reduzido: a rodada sorteada em ritmo pleno
+            # so se confirma na mesma fracao do acidente individual. Decidido no
+            # ponto da falha, vale tambem para o sorteio anterior a bandeira.
+            if (
+                failure[1] == "weather"
+                and race_control is not None
+                and control_state.status in (SC, VSC)
+                and rng.uniform01(
+                    f"weather-crash-neutralized:{car.driver_id}:"
+                    f"{int(failure[0] // lap_length_m)}"
+                )
+                >= race_control.neutralized_solo_crash_multiplier
+            ):
+                del scheduled_failures[car.driver_id]
+            else:
+                motion = _retire_at_point(car, motion, *failure)
             if motion.dt_s <= 1e-10:
                 return
         if not usage_active:
@@ -1454,15 +1719,10 @@ def simulate_2d_race(
         deviation_s = z * pit_stop_variation.stop_sigma_ms / 1000.0 * side * execution
         return max(2.2 * execution, base_s + deviation_s)
 
-    def _request_pit(car: CarSpaceState, lap_number: int) -> None:
-        """Decida no início da volta; o pedido só troca pneus no serviço."""
-
-        if not pit_active or car.pit_request is not None or lap_number > total_laps:
-            return
+    def _strategy_state(car: CarSpaceState, lap_number: int) -> StrategyState:
         did = car.driver_id
-        strategy = strategy_by_id[did]
         eff = _lap_effects(lap_number)
-        state = StrategyState(
+        return StrategyState(
             lap_number=lap_number,
             total_laps=total_laps,
             tyre=tyre_by_id[did],
@@ -1489,7 +1749,18 @@ def simulate_2d_race(
             if (live_track is not None or track_states)
             else None,
         )
-        decision = strategy.decide(state)
+
+    def _request_pit(car: CarSpaceState, lap_number: int) -> None:
+        """Decida no início da volta; o pedido só troca pneus no serviço."""
+
+        if not pit_active or car.pit_request is not None or lap_number > total_laps:
+            return
+        if red_flag is not None and red_flag.active:
+            return
+        did = car.driver_id
+        strategy = strategy_by_id[did]
+        eff = _lap_effects(lap_number)
+        decision = strategy.decide(_strategy_state(car, lap_number))
         if not decision.pit:
             return
         assert decision.compound is not None
@@ -1582,10 +1853,9 @@ def simulate_2d_race(
             pending_refuel.pop(did, None)
 
     def _neutralization_name(lap_number: int) -> str | None:
-        eff = lap_effects_by_lap.get(lap_number)
-        if eff is None or not eff.neutralized:
+        if not _current_effects().neutralized:
             return None
-        status = _status_for_lap(lap_number)
+        status = control_state.status
         return status if status in ("SC", "VSC") else None
 
     # Incidentes acumulados por volta da corrida, drenados quando o controle de
@@ -1644,6 +1914,7 @@ def simulate_2d_race(
                     ASSUMED_WEATHER_CRASH_BASE_PER_LAP
                     * water
                     * crash_multiplier(tyre_by_id[did].compound, water, wet_skill)
+                    * spin_risk_multiplier
                 )
                 draw = rng.uniform01(f"weather-crash:{did}:lap:{lap}")
                 if draw < risk:
@@ -1672,23 +1943,11 @@ def simulate_2d_race(
             "refuels_made": refuels_made[did],
         }
 
-        # Controle de prova: avanca uma vez por volta da corrida, na primeira
-        # vez que qualquer carro completa a volta ``lap``.
+        # Controle de prova: a duracao avanca uma vez por volta da corrida, na
+        # primeira vez que qualquer carro completa a volta ``lap``.
         if race_control is not None and lap > control_laps_done:
             control_laps_done = lap
-            incidents = pending_incidents.pop(lap, [])
-            # Contato: carros que abandonaram por toque viram incidente.
-            for other in cars:
-                if (
-                    other.retired
-                    and other.driver_id not in retired_seen
-                    and other.driver_id not in mechanical_retired
-                    and other.driver_id not in fuel_retired
-                    and other.driver_id not in weather_retired
-                ):
-                    retired_seen.add(other.driver_id)
-                    incidents.append(Incident(lap, "contact", (other.driver_id,)))
-            _advance_control(lap, incidents)
+            _advance_control(lap)
         # O primeiro carro a cruzar a linha tambem deve receber o estado que
         # acabou de ser definido para a proxima volta. Aplicar antes de avancar
         # o controle deixaria esse carro em verde durante SC/VSC (e vice-versa).
@@ -1708,6 +1967,33 @@ def simulate_2d_race(
     # ENQUANTO a corrida ainda e calculada (playback incremental). O resultado
     # final reusa o mesmo ``series``: os retratos sao processados uma unica vez e
     # os chunks concatenados reproduzem exatamente ``trajectories_2d``.
+    reference = physics_by_id[min(physics_by_id)]
+    reference_cum, reference_ceiling = speed_ceiling(geometry, reference)
+    safety_car = SafetyCar(
+        lap_length_m,
+        lambda distance: _ceiling_at(reference_cum, reference_ceiling, distance),
+        **(
+            {
+                "entry_ring_m": pit_lane.next_entry(0.0),
+                "exit_ring_m": pit_lane.race_distance(
+                    pit_lane.next_entry(0.0), pit_lane.length_m
+                ),
+                "pit_length_m": pit_lane.length_m,
+                "pit_service_m": pit_lane.service_distance_m,
+                "pit_speed_ms": pit_parameters.speed_limit_kmh / 3.6,
+            }
+            if pit_lane is not None
+            else {}
+        ),
+    )
+    if pit_lane is not None and race_control is not None:
+        red_flag = RedFlagProcedure(
+            pit_lane,
+            pit_parameters.speed_limit_kmh / 3.6,
+            sorted((-car.distance_m, car.lateral_m) for car in cars),
+            total_laps * lap_length_m,
+            _red_flag_event,
+        )
     trajectory_streamer = _TrajectoryStreamer(list(names), total_laps * lap_length_m)
     stream_live = on_trajectory_chunk is not None and trajectory_chunk_window_s > 0
     window_state = {"end": trajectory_chunk_window_s, "weather_sent": 0}
@@ -1746,6 +2032,8 @@ def simulate_2d_race(
                 cause = MECHANICAL
             elif did in fuel_retired:
                 cause = FUEL
+            elif did in weather_retired:
+                cause = WEATHER
             else:
                 cause = CONTACT
             retirements.append(
@@ -1760,12 +2048,41 @@ def simulate_2d_race(
         chunk["__race_control__"] = {
             "race_control_by_lap": list(control_by_lap),
             "race_control_events": list(control_events),
+            "race_control_timeline": list(control_timeline),
+            "safety_car_2d": list(safety_car_series),
+            "yellow_zones": [dict(zone) for zone in yellow_zone_log],
             "contact_events_2d": list(contact_events),
             "retirements_2d": retirements,
             "retirement_log": list(retirement_log),
         }
 
     def _on_sample(sample) -> None:
+        nonlocal clock_s
+        clock_s = sample.time_s
+        _respond_to_incidents()
+        for key, happening, kind in (
+            ("unlap", safety_car.unlap_authorized, "safety_car_unlapping"),
+            ("in", safety_car.phase == RETURNING, "safety_car_in"),
+        ):
+            if happening and not announced[key]:
+                _log_control(
+                    [{"lap": control_laps_done + 1, "type": kind, "status": "SC"}]
+                )
+            announced[key] = happening
+        t_ms = round(sample.time_s * 1000.0, 3)
+        in_pit = safety_car.pit_distance_m
+        if safety_car.on_track or in_pit is not None:
+            if not safety_car_series or (
+                t_ms - safety_car_series[-1][0] >= TRAJECTORY_SAMPLE_MS - 1e-6
+            ):
+                safety_car_series.append(
+                    [t_ms, None, round(in_pit, 2)]
+                    if in_pit is not None
+                    else [t_ms, round(safety_car.distance_m % lap_length_m, 2), None]
+                )
+        elif safety_car_series and safety_car_series[-1][1:] != [None, None]:
+            # Dois ``None`` fecham o trecho: o carro saiu de cena.
+            safety_car_series.append([t_ms, None, None])
         if stream_live and sample.time_s > window_state["end"]:
             chunk = trajectory_streamer.take_new()
             if any(chunk.values()):
@@ -1787,6 +2104,9 @@ def simulate_2d_race(
         rng=rng,
         on_lap_complete=on_lap_complete,
         neutralized_lap=_neutralized_lap if race_control is not None else None,
+        safety_car=safety_car if race_control is not None else None,
+        red_flag=red_flag,
+        yellow_zones=yellow_zones,
         standing_start=standing_start,
         driver_lines=True,
         pit_lane=pit_lane,
@@ -1798,10 +2118,11 @@ def simulate_2d_race(
         contact_events=contact_events,
         # Agua na pista: um impacto real tem mais chance de virar abandono
         # (contato x (1 + agua), o mesmo multiplicador do #120).
-        contact_risk=(
-            (lambda: contact_multiplier(live_track.surface_water))
+        contact_risk=lambda: contact_risk_multiplier
+        * (
+            contact_multiplier(live_track.surface_water)
             if live_track is not None
-            else None
+            else 1.0
         ),
     )
 
@@ -1865,10 +2186,9 @@ def simulate_2d_race(
                     cause = MECHANICAL
                 elif did in fuel_retired:
                     cause = FUEL
+                elif did in weather_retired:
+                    cause = WEATHER
                 else:
-                    # Acidente por chuva e contato compartilham a causa CONTACT
-                    # (acidente em pista); o incidente ja os distingue para o
-                    # controle de prova (solo_crash vs contact).
                     cause = CONTACT
             snap = _snapshot_for(did, laps_done)
             if is_retired:
@@ -1920,6 +2240,12 @@ def simulate_2d_race(
         ],
         "race_control_events": control_events,
         "race_control_by_lap": control_by_lap,
+        "race_control_timeline": control_timeline,
+        "safety_car_2d": safety_car_series,
+        "yellow_zones": yellow_zone_log,
+        "yellow_zone_model": ASSUMED_YELLOW_ZONE.as_dict(),
+        "safety_car_model": ASSUMED_SAFETY_CAR.as_dict(),
+        "red_flag_model": ASSUMED_RED_FLAG.as_dict(),
         "pit_stop_events": pit_events,
         "contact_events_2d": contact_events,
         "retirement_log": retirement_log,
@@ -1936,7 +2262,7 @@ def simulate_2d_race(
             {
                 "kind": "engine_2d",
                 "origin": "assumed",
-                "parameter_version": "motor-2d-v9",
+                "parameter_version": "motor-2d-v12",
                 "rationale": (
                     "ADR 0011: motor 2D de posicao continua. Velocidade, "
                     "ultrapassagem e colisao emergem da fisica espacial; "
@@ -1982,7 +2308,9 @@ def simulate_2d_race(
                         "Acidente por chuva no 2D: chance por volta = base * "
                         "agua * crash_multiplier(composto, agua, compostura). "
                         "Cresce com a agua, dispara com o pneu errado, atenua "
-                        "com a compostura; so com pista molhada. Hipotese "
+                        "com a compostura; so com pista molhada. Sob SC/VSC so "
+                        "se confirma na fracao do acidente individual "
+                        "neutralizado. Hipotese "
                         "assumed: a base reproduz o acrescimo de batidas "
                         "sozinho das corridas molhadas de 2004-2024 no "
                         "Trotman v128 (~1,35 por 1000 voltas com a pista "

@@ -116,6 +116,119 @@ ASSUMED_REFERENCE_PACE_MS_PER_KM = ASSUMED_REFERENCE_PACE.pace_ms_per_km
 NOMINAL_LAP_TIME_MS = 90_000.0
 
 
+#: Teto dos multiplicadores de incidente escolhidos pelo usuario.
+MAX_INCIDENT_MULTIPLIER = 10.0
+
+
+@dataclass(frozen=True, slots=True)
+class IncidentMultipliers:
+    """Escala, escolhida pelo usuario, da chance de cada tipo de incidente.
+
+    1.0 mantem o risco do motor e 0.0 desliga o tipo. Nao sao parametros
+    calibrados: apenas multiplicam os riscos existentes.
+    """
+
+    contact: float = 1.0
+    spin: float = 1.0
+    mechanical: float = 1.0
+
+    def __post_init__(self) -> None:
+        for name in ("contact", "spin", "mechanical"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not 0.0 <= value <= MAX_INCIDENT_MULTIPLIER
+            ):
+                raise ValueError(
+                    f"multiplicador {name} deve estar entre 0 e "
+                    f"{MAX_INCIDENT_MULTIPLIER:g}"
+                )
+
+
+#: Escala assumida sobre a quebra calibrada. O historico usado na calibracao
+#: tem muito mais abandono nao-contato que a F1 atual; 0,5 deixa cerca de uma
+#: quebra por corrida com 20 carros. Nao e um valor medido.
+ASSUMED_MECHANICAL_HAZARD_SCALE = 0.5
+MECHANICAL_HAZARD_SCALE_VERSION = "assumed-mechanical-scale-v1"
+
+
+@dataclass(frozen=True, slots=True)
+class CrashResponse:
+    """Porcentagens, escolhidas pelo usuario, da resposta a um acidente.
+
+    Valem para batida entre carros e rodada solitaria; somam 100.
+    """
+
+    red: float
+    sc: float
+    vsc: float
+    yellow: float
+
+    def __post_init__(self) -> None:
+        values = (self.red, self.sc, self.vsc, self.yellow)
+        if any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100
+            for v in values
+        ) or abs(sum(values) - 100.0) > 1e-6:
+            raise ValueError("as respostas a um acidente devem somar 100%")
+
+    def apply(self, params: RaceControlParameters) -> RaceControlParameters:
+        """Converta para a vermelha e as condicionais do controle de prova."""
+
+        rest = self.sc + self.vsc + self.yellow
+        sc, vsc = (self.sc / rest, self.vsc / rest) if rest > 0 else (0.0, 0.0)
+        return replace(
+            params,
+            crash_red_probability=min(1.0, self.red / 100.0),
+            crash_sc_probability=sc,
+            crash_vsc_probability=vsc,
+            crash_yellow_probability=max(0.0, 1.0 - sc - vsc),
+            parameter_version=f"{params.parameter_version}+user-crash-response",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class MechanicalResponse:
+    """Porcentagens, escolhidas pelo usuario, da resposta a uma quebra."""
+
+    red: float
+    sc: float
+    vsc: float
+    yellow: float
+    none: float
+
+    def __post_init__(self) -> None:
+        values = (self.red, self.sc, self.vsc, self.yellow, self.none)
+        if any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100
+            for v in values
+        ) or abs(sum(values) - 100.0) > 1e-6:
+            raise ValueError("as respostas a uma quebra devem somar 100%")
+
+    def apply(self, params: RaceControlParameters) -> RaceControlParameters:
+        return replace(
+            params,
+            mechanical_red_probability=self.red / 100.0,
+            mechanical_sc_probability=self.sc / 100.0,
+            mechanical_vsc_probability=self.vsc / 100.0,
+            mechanical_yellow_probability=self.yellow / 100.0,
+            mechanical_no_intervention_probability=self.none / 100.0,
+            parameter_version=f"{params.parameter_version}+user-mechanical-response",
+        )
+
+
+def _race_control_for(
+    setup: RaceSetup, params: RaceControlParameters | None
+) -> RaceControlParameters | None:
+    """Aplique as respostas escolhidas pelo usuario ao controle de prova."""
+
+    for response in (setup.crash_response, setup.mechanical_response):
+        if response is not None and params is not None:
+            params = response.apply(params)
+    return params
+
+
 @dataclass(frozen=True, slots=True)
 class RaceSetup:
     total_laps: int
@@ -123,6 +236,9 @@ class RaceSetup:
     weather: tuple[WeatherSegment, ...] = ()
     tournament_seed: int | None = None
     stage_index: int = 0
+    incidents: IncidentMultipliers = IncidentMultipliers()
+    crash_response: CrashResponse | None = None
+    mechanical_response: MechanicalResponse | None = None
 
     def __post_init__(self) -> None:
         if type(self.total_laps) is not int or self.total_laps <= 0:
@@ -156,6 +272,13 @@ def _setup_echo(setup: RaceSetup) -> dict:
         "weather": _weather_echo(setup),
         "engine": "2d",
     }
+    # So aparece quando alterado, para a corrida padrao manter o mesmo eco.
+    if setup.incidents != IncidentMultipliers():
+        payload["incidents"] = asdict(setup.incidents)
+    if setup.crash_response is not None:
+        payload["crash_response"] = asdict(setup.crash_response)
+    if setup.mechanical_response is not None:
+        payload["mechanical_response"] = asdict(setup.mechanical_response)
     if setup.tournament_seed is not None:
         payload["tournament_seed"] = setup.tournament_seed
         payload["stage_index"] = setup.stage_index
@@ -323,8 +446,14 @@ def _run_2d(
         track_states=track_states,
         live_track=live_track,
         reliability_by_id=reliability_by_id,
-        mechanical_hazard_per_lap=parameters.mechanical_hazard_per_lap(),
-        race_control=race_control,
+        mechanical_hazard_per_lap=(
+            parameters.mechanical_hazard_per_lap()
+            * ASSUMED_MECHANICAL_HAZARD_SCALE
+            * setup.incidents.mechanical
+        ),
+        contact_risk_multiplier=setup.incidents.contact,
+        spin_risk_multiplier=setup.incidents.spin,
+        race_control=_race_control_for(setup, race_control),
         base_physics_by_id=car_physics_by_driver,
         pit_execution_by_id=pit_execution_by_driver,
         # A dispersao das paradas mora no artefato de combustivel porque foi
@@ -355,7 +484,16 @@ def _run_2d(
     else:
         result["track_conditions"] = [state.as_dict() for state in track_states]
     result.setdefault("assumptions", []).extend(
-        [_physical_lap_assumption(), _track_condition_assumption(setup)]
+        [
+            _physical_lap_assumption(),
+            _track_condition_assumption(setup),
+            {
+                "kind": "mechanical_hazard_scale",
+                "origin": "assumed",
+                "parameter_version": MECHANICAL_HAZARD_SCALE_VERSION,
+                "scale": ASSUMED_MECHANICAL_HAZARD_SCALE,
+            },
+        ]
     )
     if car_presets or car_overrides_by_driver:
         result["assumptions"].append(

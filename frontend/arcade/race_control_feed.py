@@ -19,6 +19,7 @@ do incidente ja aparecem sob a nova bandeira.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
@@ -30,6 +31,8 @@ STATUS_LABELS = {
     "RED": "BANDEIRA VERMELHA",
 }
 RESTART_LABEL = "RELARGADA"
+#: Tempo em que a faixa verde fica na tela depois de uma neutralizacao.
+_GREEN_NOTICE_MS = 10_000.0
 
 _STATUS_NAMES = {
     "YELLOW": "Bandeira amarela",
@@ -90,6 +93,10 @@ class RaceControlFeed:
                 ) from error
             self._by_lap[lap] = TrackStatus(status, bool(item.get("restart_lap")))
 
+        self._timeline = [
+            (float(item["time_ms"]), str(item["status"]), bool(item.get("restart_lap")))
+            for item in _sequence(race.get("race_control_timeline"))
+        ]
         self._entries: list[FeedEntry] = []
         # Quem ja tem linha propria no instante do abandono: a linha generica
         # do incidente ("Quebra: X") so sairia depois, repetindo a informacao.
@@ -114,9 +121,12 @@ class RaceControlFeed:
             if event.get("time_ms") is not None:
                 entry = replace(entry, time_ms=float(event["time_ms"]))
             self._entries.append(entry)
-        descriptions = {"touch": "Toque leve", "damage": "Contato com dano",
+        descriptions = {"damage": "Contato com dano",
                         "retirement": "Abandono por impacto"}
         for event in _sequence(race.get("contact_events_2d")):
+            # Toque leve nao muda nada na corrida e so poluiria o registro.
+            if event.get("kind") == "touch":
+                continue
             label = descriptions.get(event.get("kind"), "Contato")
             drivers = " x ".join(self._names.get(did, did) for did in event["driver_ids"])
             text = f"{label}: {drivers}"
@@ -180,6 +190,33 @@ class RaceControlFeed:
             return status
         return None
 
+    def status_at(self, lap: int, t_ms: float) -> TrackStatus | None:
+        """Estado a destacar no instante ``t_ms``.
+
+        Usa os instantes de mudanca do motor 2D; corridas sem eles (salvas
+        antes ou do motor por volta) seguem a consulta por volta.
+        """
+
+        if not self._timeline:
+            return self.status_on_lap(lap)
+        index = -1
+        for position, item in enumerate(self._timeline):
+            if item[0] > t_ms:
+                break
+            index = position
+        if index < 0:
+            return None
+        since, status, restart = self._timeline[index]
+        if status != "GREEN":
+            return TrackStatus(status, restart)
+        if index == 0 or self._timeline[index - 1][1] == "GREEN":
+            previous_restart = index > 0 and self._timeline[index - 1][2]
+            if not previous_restart:
+                return None
+        if not restart and t_ms - since > _GREEN_NOTICE_MS:
+            return None
+        return TrackStatus(status, restart)
+
     def entries_through(self, laps_completed: float, t_ms: float | None = None) -> list[FeedEntry]:
         """Mensagens das voltas ja completadas, em ordem cronologica."""
 
@@ -235,6 +272,18 @@ class RaceControlFeed:
             return FeedEntry(lap, f"Prorrogado: {name}{_laps(duration)}", status)
         if kind == "race_control_ended":
             return FeedEntry(lap, _ENDED.get(status or "", f"Fim de {status}"), None)
+        if kind == "safety_car_unlapping":
+            return FeedEntry(lap, "Retardatarios podem se desdobrar", status)
+        if kind == "safety_car_in":
+            return FeedEntry(lap, "Safety car entra nos boxes", status)
+        if kind == "red_flag_stopped":
+            return FeedEntry(lap, "Corrida suspensa: carros parados nos boxes", status)
+        if kind == "red_flag_unlapping":
+            return FeedEntry(lap, "Retardatarios recuperam uma volta", status)
+        if kind == "red_flag_formation":
+            return FeedEntry(lap, "Saida dos boxes atras do safety car", "SC")
+        if kind == "red_flag_green":
+            return FeedEntry(lap, "Relargada do grid", "GREEN")
         if kind == "restart_scheduled":
             return FeedEntry(lap, f"Relargada na volta {lap + 1}", "GREEN")
         # Tipo novo do motor: mostrar cru e melhor que esconder.
@@ -255,6 +304,33 @@ class RaceControlFeed:
         if kind == "mechanical":
             return f"Quebra: {', '.join(drivers)}"
         return f"Incidente ({kind}): {', '.join(drivers)}"
+
+
+def safety_car_position(
+    series: Sequence, t_ms: float, lap_length_m: float
+) -> tuple[float | None, float | None] | None:
+    """``(distancia na volta, distancia nos boxes)`` do safety car, em metros.
+
+    So uma das duas vem preenchida; ``None`` no lugar do par significa fora de
+    cena. ``series`` e ``[[t_ms, na_volta, nos_boxes], ...]`` em ordem de tempo.
+    """
+
+    index = bisect_right(series, t_ms, key=lambda point: point[0]) - 1
+    if index < 0:
+        return None
+    start_ms, ring, *rest = series[index]
+    pit = rest[0] if rest else None
+    if ring is None and pit is None:
+        return None
+    if index + 1 < len(series):
+        end_ms, end_ring, *end_rest = series[index + 1]
+        end_pit = end_rest[0] if end_rest else None
+        share = (t_ms - start_ms) / (end_ms - start_ms) if end_ms > start_ms else 0.0
+        if ring is not None and end_ring is not None:
+            ring = (ring + ((end_ring - ring) % lap_length_m) * share) % lap_length_m
+        if pit is not None and end_pit is not None:
+            pit += (end_pit - pit) * share
+    return ring, pit
 
 
 def _short_reason(reason: str) -> str:
