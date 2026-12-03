@@ -61,6 +61,12 @@ def session() -> TournamentSession:
     )
 
 
+def to_window(view, rect) -> tuple[float, float]:
+    """Ponto da janela dentro de um retangulo do quadro de design da tela."""
+
+    return view._canvas_fit().to_window(rect[0] + 5, rect[1] + 5)
+
+
 def pump(view, condition, timeout_s: float = 2.0) -> None:
     """Rode ``on_update`` ate a thread da view publicar o resultado."""
 
@@ -100,7 +106,7 @@ class SavedTournamentViewsTest(unittest.TestCase):
         shown: list[LaunchOutcome] = []
         rect = view._button_rects()["open:copa-abc123"]
         with patch.object(view, "_show_outcome", shown.append):
-            view.on_mouse_press(rect[0] + 5, rect[1] + 5, arcade.MOUSE_BUTTON_LEFT, 0)
+            view.on_mouse_press(*to_window(view, rect), arcade.MOUSE_BUTTON_LEFT, 0)
             pump(view, lambda: bool(shown))
 
         self.assertEqual(loaded, ["copa-abc123"])
@@ -142,7 +148,7 @@ class SavedTournamentViewsTest(unittest.TestCase):
         pump(view, lambda: bool(view._tournaments))
         rect = view._button_rects()["rerun:copa-abc123"]
         with patch.object(self.window, "show_view") as show:
-            view.on_mouse_press(rect[0] + 5, rect[1] + 5, arcade.MOUSE_BUTTON_LEFT, 0)
+            view.on_mouse_press(*to_window(view, rect), arcade.MOUSE_BUTTON_LEFT, 0)
             pump(view, lambda: show.called)
         loading = show.call_args.args[0]
         self.assertIsInstance(loading, SimulationLoadingView)
@@ -172,7 +178,7 @@ class SavedTournamentViewsTest(unittest.TestCase):
         )
         self.window.show_view(view)
         rect = view._button_rects()["save"]
-        view.on_mouse_press(rect[0] + 5, rect[1] + 5, arcade.MOUSE_BUTTON_LEFT, 0)
+        view.on_mouse_press(*to_window(view, rect), arcade.MOUSE_BUTTON_LEFT, 0)
         pump(view, lambda: "copa-abc123" in view._save_status.text)
         view.on_draw()
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
 from typing import TYPE_CHECKING
@@ -25,11 +24,16 @@ from frontend.arcade.drawing import (
     draw_rounded_panel,
     draw_rounded_rectangle,
 )
-from frontend.arcade.menu_decor import draw_preview_background
+from frontend.arcade.menu_decor import (
+    draw_preview_background,
+    draw_shadow,
+    draw_slash,
+)
+from frontend.arcade.screen_chrome import draw_header
 from frontend.arcade.theme import (
     ACCENT_COLOR,
-    BACKGROUND_COLOR,
     ERROR_COLOR,
+    MENU_BACKGROUND_COLOR,
     PREVIEW_BACKGROUND_COLOR,
     PRIMARY_TEXT_COLOR,
     SECONDARY_TEXT_COLOR,
@@ -50,6 +54,8 @@ if TYPE_CHECKING:
 # cada lado. Os y cabem em 0..720: cabecalho 672..720, faixa da etapa 542..612,
 # colunas 16..532.
 CANVAS_ORIGIN_X = 405
+#: Base visivel do canvas: o conteudo (y 40..668) cabe abaixo do cabecalho.
+CANVAS_ORIGIN_Y = 20
 DESIGN_SIZE = (1280, 720)
 TRACK_MAP_BOUNDS = (474, 80, 492, 360)
 SESSION_FIELD_BOUNDS = {
@@ -131,6 +137,7 @@ class RaceConfigurationView(arcade.View):
         # antes de qualquer chamada que os use, e reiniciados em on_draw.
         self._label_sizes: dict[arcade.Text, float] = {}
         self._label_widths: dict[arcade.Text, float] = {}
+        self._text_cache: dict[tuple, tuple[arcade.Text, float]] = {}
         self.parent = parent
         self.schedule = schedule
         self.circuit_id = circuit_id
@@ -157,9 +164,6 @@ class RaceConfigurationView(arcade.View):
         self._session_text: dict[str, str] = {"first_lap": "", "last_lap": ""}
         self._weather_drag_start: int | None = None
         self._weather_drag_end: int | None = None
-        self._logo = arcade.load_texture(
-            Path(__file__).with_name("assets") / "f1-logo.png"
-        )
         self._weather_icons = {
             weather: arcade.load_texture(path)
             for weather, path in WEATHER_ICON_PATHS.items()
@@ -172,7 +176,7 @@ class RaceConfigurationView(arcade.View):
         input go through :meth:`_canvas_fit` instead of resizing the window.
         """
 
-        arcade.set_background_color(BACKGROUND_COLOR)
+        arcade.set_background_color(MENU_BACKGROUND_COLOR)
         self._load_track()
 
     def _canvas_fit(self) -> CanvasFit:
@@ -188,7 +192,7 @@ class RaceConfigurationView(arcade.View):
         return arcade.Camera2D(
             projection=arcade.LBWH(-width / 2, -height / 2, width, height),
             viewport=arcade.LBWH(*fit.viewport),
-            position=(width / 2 + CANVAS_ORIGIN_X, height / 2),
+            position=(width / 2 + CANVAS_ORIGIN_X, height / 2 + CANVAS_ORIGIN_Y),
             window=self.window,
         )
 
@@ -196,7 +200,7 @@ class RaceConfigurationView(arcade.View):
         """Convert window pointer coordinates to design-canvas units."""
 
         design_x, design_y = self._canvas_fit().to_logical(x, y)
-        return design_x + CANVAS_ORIGIN_X, design_y
+        return design_x + CANVAS_ORIGIN_X, design_y + CANVAS_ORIGIN_Y
 
     def _load_track(self) -> None:
         if self._loading or self._preview is not None:
@@ -240,7 +244,7 @@ class RaceConfigurationView(arcade.View):
         here and never grow.
         """
 
-        self.clear()
+        self.clear(color=MENU_BACKGROUND_COLOR)
         self._label_sizes = {}
         self._label_widths = {}
         # Built per frame: it is cheap and always matches the current size,
@@ -257,21 +261,9 @@ class RaceConfigurationView(arcade.View):
         self._draw_weather_actions()
 
     def _draw_header(self) -> None:
-        # Faixa do canvas inteiro: comeca na origem e tem a largura do design.
-        arcade.draw_lbwh_rectangle_filled(
-            CANVAS_ORIGIN_X, 672, DESIGN_SIZE[0], 48, (12, 17, 24)
-        )
-        arcade.draw_line(
-            CANVAS_ORIGIN_X,
-            672,
-            CANVAS_ORIGIN_X + DESIGN_SIZE[0],
-            672,
-            (49, 62, 78),
-            1,
-        )
-        arcade.draw_texture_rect(self._logo, arcade.LBWH(450, 683, 50, 25))
-        self._text("SIMULADOR DE CORRIDA", 524, 690, 15, SECONDARY_TEXT_COLOR)
-        self._text("Configuração da corrida", 450, 630, 28)
+        draw_header(self.window)
+        draw_slash(450, 640)
+        self._text("Configuração da corrida", 474, 630, 28)
 
     def _draw_stage_header(self) -> None:
         """Faixa da etapa: so as setas de navegacao e o nome do circuito, centralizados."""
@@ -871,6 +863,19 @@ class RaceConfigurationView(arcade.View):
         ate o texto caber nessa largura de design.
         """
 
+        key = (value, x, y, size, tuple(color), width, fit_width)
+        key += (self._canvas_fit(), tuple(sorted(style.items())))
+        cached = self._text_cache.get(key)
+        if cached is not None:
+            # Reaproveita o layout dos glifos, caro de refazer a cada quadro.
+            label, fitted = cached
+            self._label_sizes[label] = fitted
+            if width is not None:
+                self._label_widths[label] = width
+            self._draw_label(label, x, y)
+            return label
+        if len(self._text_cache) > 600:
+            self._text_cache.clear()
         if width is not None:
             # pyglet exige largura nao nula para texto multilinha, mesmo na criacao.
             # Usa-se a largura de design; _apply_label_size a converte em cada quadro.
@@ -881,6 +886,7 @@ class RaceConfigurationView(arcade.View):
             self._label_widths[label] = width
         if fit_width is not None:
             self._fit_label(label, fit_width, size)
+        self._text_cache[key] = (label, self._label_sizes[label])
         self._draw_label(label, x, y)
         return label
 
@@ -937,7 +943,7 @@ class RaceConfigurationView(arcade.View):
         """
 
         self._apply_label_size(text)
-        text.x, text.y = self._canvas_fit().to_window(x - CANVAS_ORIGIN_X, y)
+        text.x, text.y = self._canvas_fit().to_window(x - CANVAS_ORIGIN_X, y - CANVAS_ORIGIN_Y)
         # Ativar uma camera zera a tesoura (scissor) do Arcade. O recorte de quem
         # chama e salvo antes e reaplicado dentro da camera; depois do bloco, a
         # tesoura volta ao valor original, para o proximo texto recortado nao
@@ -955,6 +961,7 @@ class RaceConfigurationView(arcade.View):
         border: tuple[int, ...] = (49, 65, 83),
         radius: float = 8,
     ) -> None:
+        draw_shadow(*bounds, radius)
         draw_rounded_panel(*bounds, radius, fill, border)
 
     def _button(

@@ -54,6 +54,7 @@ from frontend.arcade.menu_decor import (
     draw_shadow,
     draw_sharp_image,
     draw_slash,
+    fill_convex,
     rounded_points,
 )
 from frontend.arcade.race_launcher import (
@@ -190,6 +191,7 @@ class ParametersView(UIView):
         # Miniaturas da grade, montadas aos poucos enquanto esta tela esta aberta.
         self._thumbnails: TrackThumbnails | None = None
         self._preview_error: str | None = None
+        self._text_cache: dict[tuple, arcade.Text] = {}
         # Ultima posicao do ponteiro, em unidades de design (hover da sequencia).
         self._pointer: tuple[float, float] = (-1.0, -1.0)
         self._catalog_loading = False
@@ -1174,10 +1176,27 @@ class ParametersView(UIView):
         """
 
         fit = self._canvas_fit()
+        # Criar um arcade.Text refaz o layout dos glifos; por quadro, isso
+        # deixava a tela lenta. Rotulos iguais sao reaproveitados.
+        key = (
+            text,
+            fit,
+            x,
+            y,
+            tuple(color),
+            font_size,
+            fit_width,
+            tuple(sorted(kwargs.items())),
+        )
+        cached = self._text_cache.get(key)
+        if cached is not None:
+            return _NativeText(cached, self._native_labels)
+        if len(self._text_cache) > 600:
+            self._text_cache.clear()
         width = kwargs.get("width")
         if width is not None:
             kwargs["width"] = int(width * fit.scale)
-        label = arcade.Text(
+        label = self._text_cache[key] = arcade.Text(
             text,
             *fit.to_window(x, y),
             color,
@@ -1777,6 +1796,7 @@ class ParametersView(UIView):
         height: float,
         fill: tuple[int, ...],
         border: tuple[int, ...],
+        highlight: tuple[float, float, float, float] | None = None,
     ) -> None:
         """Enfileira o fundo na mesma fila dos textos, para cobrir os que ja foram desenhados.
 
@@ -1784,16 +1804,21 @@ class ParametersView(UIView):
         os textos das linhas de cima visiveis por cima da lista.
         """
 
+        def paint() -> None:
+            self._draw_rounded_panel(left, bottom, width, height, 6, fill, border)
+            if highlight is not None:
+                self._draw_rounded_rectangle(*highlight, 6, (38, 52, 70))
+
         def draw() -> None:
             if self._screen_camera is None:
-                self._draw_rounded_panel(left, bottom, width, height, 6, fill, border)
+                paint()
                 return
             # Ativar a camera de design zera a tesoura: o recorte de quem desenha a
             # lista e reaplicado dentro da ativacao e restaurado para os rotulos seguintes.
             clip = self.window.ctx.scissor
             with self._screen_camera.activate():
                 self.window.ctx.scissor = clip
-                self._draw_rounded_panel(left, bottom, width, height, 6, fill, border)
+                paint()
             self.window.ctx.scissor = clip
 
         self._native_labels.append(SimpleNamespace(text="", draw=draw))
@@ -1806,14 +1831,28 @@ class ParametersView(UIView):
             return
         left, bottom, width, _ = self._rule_bounds(rule)
         current = self._rule_value(rule)
-        for index, option in enumerate(self._rule_options(rule)):
-            y = bottom - OPTION_HEIGHT * (index + 1)
-            fill = (30, 42, 56) if option == current else (21, 31, 42)
-            self._defer_panel(left, y, width, OPTION_HEIGHT, fill, PANEL_BORDER_COLOR)
+        options = self._rule_options(rule)
+        # Uma caixa so para a lista: um painel por opcao empilhava bordas e
+        # sombras umas sobre as outras.
+        selected = None
+        if current in options:
+            y = bottom - OPTION_HEIGHT * (options.index(current) + 1)
+            selected = (left + 4, y + 3, width - 8, OPTION_HEIGHT - 6)
+        height = OPTION_HEIGHT * len(options)
+        self._defer_panel(
+            left,
+            bottom - height - 2,
+            width,
+            height,
+            (21, 31, 42),
+            PANEL_BORDER_COLOR,
+            selected and (selected[0], selected[1] - 2, *selected[2:]),
+        )
+        for index, option in enumerate(options):
             self._native_text(
                 option,
                 left + 12,
-                y + OPTION_HEIGHT / 2,
+                bottom - OPTION_HEIGHT * (index + 0.5) - 2,
                 PRIMARY_TEXT_COLOR,
                 11,
                 anchor_y="center",
@@ -2279,7 +2318,7 @@ class ParametersView(UIView):
                 # Faixa recortada do proprio contorno do bloco, para acompanhar
                 # os cantos arredondados.
                 outline = rounded_points(left + 1, bottom + 2, width - 2, height - 4, 8)
-                arcade.draw_polygon_filled(
+                fill_convex(
                     list(dict.fromkeys((min(x, left + 6), y) for x, y in outline)),
                     ACCENT_COLOR,
                 )
@@ -2393,10 +2432,10 @@ class ParametersView(UIView):
 
         radius = max(radius, min(9, height / 3))
         draw_shadow(left, bottom, width, height, radius)
-        arcade.draw_polygon_filled(
+        fill_convex(
             rounded_points(left, bottom, width, height, radius), border_color
         )
-        arcade.draw_polygon_filled(
+        fill_convex(
             rounded_points(
                 left + 1, bottom + 1, width - 2, height - 2, max(radius - 1, 0)
             ),

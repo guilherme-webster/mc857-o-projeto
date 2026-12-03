@@ -12,6 +12,7 @@ from pathlib import Path
 from random import Random
 
 import arcade
+from arcade.draw.helpers import _generic_draw_line_strip
 from PIL import Image, ImageChops, ImageDraw
 
 from frontend.arcade.theme import ACCENT_COLOR
@@ -41,13 +42,35 @@ def rounded_points(
     ]
 
 
+def fill_convex(points, color: tuple[int, ...]) -> None:
+    """Preencha um poligono convexo sem a triangulacao em Python do Arcade.
+
+    ``draw_polygon_filled`` roda um "ear clipping" a cada quadro e custava a
+    maior parte do tempo das telas. Num contorno convexo basta intercalar os
+    dois lados numa tira de triangulos.
+    """
+
+    order = [points[0]]
+    low, high = 1, len(points) - 1
+    while low <= high:
+        order.append(points[low])
+        if low != high:
+            order.append(points[high])
+        low, high = low + 1, high - 1
+    _generic_draw_line_strip(order, color, arcade.gl.TRIANGLE_STRIP)
+
+
 def draw_shadow(
-    left: float, bottom: float, width: float, height: float, radius: float
+    left: float,
+    bottom: float,
+    width: float,
+    height: float,
+    radius: float,
 ) -> None:
     """Sombra suave abaixo de um painel: camadas translucidas cada vez maiores."""
 
     for spread, alpha in ((4, 7), (2, 10), (1, 12)):
-        arcade.draw_polygon_filled(
+        fill_convex(
             rounded_points(
                 left - spread,
                 bottom - spread - 2,
@@ -87,16 +110,16 @@ def draw_sharp_image(
     arcade.draw_texture_rect(texture, arcade.LBWH(left, bottom, width, height))
 
 
-def draw_backdrop(header_bottom: float) -> None:
+def draw_backdrop(header_bottom: float, origin_x: float = 0.0) -> None:
     """Ondas ao fundo e bandeira quadriculada no canto superior direito."""
 
     for base, amplitude, alpha in ((560, 46, 8), (520, 62, 6), (80, 34, 7)):
         crest = [
-            (x, base + amplitude * sin(x / 230 + base) + (x / 1280) ** 2 * 90)
+            (origin_x + x, base + amplitude * sin(x / 230 + base) + (x / 1280) ** 2 * 90)
             for x in range(0, 1281, 40)
         ]
         for (x0, y0), (x1, y1) in zip(crest, crest[1:]):
-            arcade.draw_polygon_filled(
+            fill_convex(
                 [(x0, y0), (x1, y1), (x1, y1 - 40), (x0, y0 - 40)],
                 (150, 170, 200, alpha),
             )
@@ -105,7 +128,7 @@ def draw_backdrop(header_bottom: float) -> None:
     columns, rows, size = 13, 4, 30
 
     def corner(column: int, row: int) -> tuple[float, float]:
-        x = 900 + column * size + row * 12
+        x = origin_x + 900 + column * size + row * 12
         y = (
             header_bottom
             - 8
@@ -120,7 +143,7 @@ def draw_backdrop(header_bottom: float) -> None:
         for row in range(rows):
             if (column + row) % 2:
                 continue
-            arcade.draw_polygon_filled(
+            fill_convex(
                 [
                     corner(column, row),
                     corner(column + 1, row),
@@ -134,7 +157,7 @@ def draw_backdrop(header_bottom: float) -> None:
 def draw_slash(x: float, center_y: float) -> None:
     """Barra vermelha inclinada antes dos titulos dos paineis."""
 
-    arcade.draw_polygon_filled(
+    fill_convex(
         [
             (x, center_y - 14),
             (x + 6, center_y - 14),
@@ -228,6 +251,10 @@ _PREVIEW_TOP = (25, 31, 40)
 _PREVIEW_BOTTOM = (13, 17, 24)
 
 
+#: Byte aleatorio -> cinza em torno de 128 (sem efeito) com +-4 de granulado.
+_GRAIN = bytes(124 + value % 9 for value in range(256))
+
+
 @lru_cache(maxsize=32)
 def _preview_texture(width: int, height: int, radius: int) -> arcade.Texture:
     """Fundo escuro com degrade e granulado fino, nos pixels exatos da tela."""
@@ -241,9 +268,7 @@ def _preview_texture(width: int, height: int, radius: int) -> arcade.Texture:
     # Granulado com semente fixa: a textura e igual a cada execucao.
     noise = Random(7)
     grain = Image.frombytes(
-        "L",
-        (width, height),
-        bytes(124 + noise.randrange(9) for _ in range(width * height)),
+        "L", (width, height), noise.randbytes(width * height).translate(_GRAIN)
     )
     image = ImageChops.add(image, Image.merge("RGB", (grain,) * 3), offset=-128)
     image = image.convert("RGBA")
@@ -254,7 +279,11 @@ def _preview_texture(width: int, height: int, radius: int) -> arcade.Texture:
 
 
 def draw_preview_background(
-    left: float, bottom: float, width: float, height: float, radius: float = 7
+    left: float,
+    bottom: float,
+    width: float,
+    height: float,
+    radius: float = 7,
 ) -> None:
     """Cubra o interior de um cartao de previa, preservando a borda de 1 px."""
 

@@ -22,9 +22,10 @@ import arcade
 from frontend.arcade.button_text import fit_button_text
 from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
 from frontend.arcade.saved_tournaments import save_request
+from frontend.arcade.screen_chrome import content_fit, draw_card, draw_header
 from frontend.arcade.theme import (
-    BACKGROUND_COLOR,
     ERROR_COLOR,
+    MENU_BACKGROUND_COLOR,
     PRIMARY_TEXT_COLOR,
     SECONDARY_TEXT_COLOR,
     SUCCESS_COLOR,
@@ -334,7 +335,7 @@ class TournamentResultView(arcade.View):
     # -- eventos do carregamento ---------------------------------------------
 
     def on_show_view(self) -> None:
-        arcade.set_background_color(BACKGROUND_COLOR)
+        arcade.set_background_color(MENU_BACKGROUND_COLOR)
 
     def on_update(self, delta_time: float) -> None:
         """Receba a tabela do backend e o resultado do salvamento na thread do Arcade."""
@@ -396,7 +397,7 @@ class TournamentResultView(arcade.View):
         nunca deixa uma escala antiga para o proximo evento de mouse ou quadro.
         """
 
-        return CanvasFit.fit((DESIGN_WIDTH, DESIGN_HEIGHT), self.window.get_size())
+        return content_fit(self.window.get_size())
 
     def _canvas_camera(self) -> arcade.Camera2D:
         """Camera que desenha formas em unidades de design, escaladas e centralizadas."""
@@ -614,11 +615,12 @@ class TournamentResultView(arcade.View):
     # -- desenho ------------------------------------------------------------------
 
     def on_draw(self) -> None:
-        self.clear()
+        self.clear(color=MENU_BACKGROUND_COLOR)
         width, height = DESIGN_WIDTH, DESIGN_HEIGHT
         # Formas ficam na camera de design; os textos saem por _draw_label, que
         # volta para a camera padrao da janela e depois restaura a de design.
         with self._canvas_camera().activate():
+            draw_header(self.window)
             self._draw_navigation(width, height)
 
             header_y = height - _HEADER_FROM_TOP
@@ -655,7 +657,7 @@ class TournamentResultView(arcade.View):
             left, bottom, w, h = rects[key]
             enabled = self._can_move(key)
             fill = (_BUTTON_HOVER if self._hover == key else _BUTTON_BG) if enabled else _NAV_BG
-            arcade.draw_lbwh_rectangle_filled(left, bottom, w, h, fill)
+            draw_card(left, bottom, w, h, fill)
             self._text_in(
                 f"nav:{key}", symbol, left, bottom, w, h,
                 PRIMARY_TEXT_COLOR if enabled else _HEADER_COLOR, 18,
@@ -688,7 +690,7 @@ class TournamentResultView(arcade.View):
                 background = _PRIMARY_HOVER if hover else _PRIMARY_BG
             else:
                 background = _BUTTON_HOVER if hover else _BUTTON_BG
-            arcade.draw_lbwh_rectangle_filled(left, bottom, w, h, background)
+            draw_card(left, bottom, w, h, background)
             text = self._button_texts[key]
             text.text = _ACTION_LABELS[key]
             self._fit_label(text, w - 12, 13)
@@ -725,9 +727,9 @@ class TournamentResultView(arcade.View):
         track_top, track_bottom, thumb_h, travel, max_scroll = metrics
         track_x = DESIGN_WIDTH - 26
         track_h = track_top - track_bottom
-        arcade.draw_lbwh_rectangle_filled(track_x, track_bottom, 4, track_h, _SCROLL_TRACK)
+        draw_card(track_x, track_bottom, 4, track_h, _SCROLL_TRACK)
         thumb_top = track_top - travel * self._scroll / max_scroll
-        arcade.draw_lbwh_rectangle_filled(
+        draw_card(
             track_x, thumb_top - thumb_h, 4, thumb_h, _HEADER_COLOR
         )
 

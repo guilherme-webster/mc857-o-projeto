@@ -26,6 +26,7 @@ try:
     )
     from frontend.arcade.race_configuration_view import (
         CANVAS_ORIGIN_X,
+    CANVAS_ORIGIN_Y,
         SESSION_FIELD_BOUNDS,
         SESSION_STEPPER_BOUNDS,
         WEATHER_END_BOUNDS,
@@ -70,8 +71,9 @@ class ParametersViewTest(unittest.TestCase):
         """
 
         if isinstance(view, RaceConfigurationView):
-            # A tela de corrida desenha a partir de x=CANVAS_ORIGIN_X.
+            # A tela de corrida desenha a partir de (CANVAS_ORIGIN_X, _Y).
             x -= CANVAS_ORIGIN_X
+            y -= CANVAS_ORIGIN_Y
         return view._canvas_fit().to_window(x, y)
 
     def ready_view(self) -> ParametersView:

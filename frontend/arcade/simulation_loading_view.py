@@ -26,16 +26,17 @@ from frontend.arcade.button_text import fit_button_text
 from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
 from frontend.arcade.configuration_state import PlannedRace, SimulationPlan
 from frontend.arcade.drawing import draw_rounded_panel
-from frontend.arcade.menu_decor import draw_preview_background
+from frontend.arcade.menu_decor import draw_preview_background, draw_shadow
 from frontend.arcade.race_launcher import (
     LaunchCancelled,
     LaunchedRace,
     LaunchOutcome,
     LaunchProgress,
 )
+from frontend.arcade.screen_chrome import content_fit, draw_card, draw_header
 from frontend.arcade.theme import (
-    BACKGROUND_COLOR,
     ERROR_COLOR,
+    MENU_BACKGROUND_COLOR,
     PANEL_BORDER_COLOR,
     PANEL_COLOR,
     PREVIEW_BACKGROUND_COLOR,
@@ -201,7 +202,7 @@ class SimulationLoadingView(arcade.View):
     # -- trabalho em segundo plano ---------------------------------------------
 
     def on_show_view(self) -> None:
-        arcade.set_background_color(BACKGROUND_COLOR)
+        arcade.set_background_color(MENU_BACKGROUND_COLOR)
         if not self._started:
             self._started = True
             self._start_workers()
@@ -541,7 +542,7 @@ class SimulationLoadingView(arcade.View):
         nunca deixa uma escala antiga para o proximo evento de mouse ou quadro.
         """
 
-        return CanvasFit.fit((DESIGN_WIDTH, DESIGN_HEIGHT), self.window.get_size())
+        return content_fit(self.window.get_size())
 
     def _canvas_camera(self) -> arcade.Camera2D:
         """Camera que desenha formas em unidades de design, escaladas e centralizadas."""
@@ -792,7 +793,7 @@ class SimulationLoadingView(arcade.View):
     # -- desenho -----------------------------------------------------------------
 
     def on_draw(self) -> None:
-        self.clear()
+        self.clear(color=MENU_BACKGROUND_COLOR)
         width, height = DESIGN_WIDTH, DESIGN_HEIGHT
         rects = self._rects()
         title = (
@@ -801,11 +802,12 @@ class SimulationLoadingView(arcade.View):
         # Formas ficam na camera de design; os textos saem por _draw_label, que
         # volta para a camera padrao da janela e depois restaura a de design.
         with self._canvas_camera().activate():
+            draw_header(self.window, 30)
             self._draw_text(
-                "title", title, 40, height - 60, PRIMARY_TEXT_COLOR, 26, bold=True
+                "title", title, 56, height - 60, PRIMARY_TEXT_COLOR, 26, bold=True
             )
             self._draw_text(
-                "subtitle", self._plan.rules.name, 40, height - 90, SECONDARY_TEXT_COLOR, 12
+                "subtitle", self._plan.rules.name, 56, height - 90, SECONDARY_TEXT_COLOR, 12
             )
             self._draw_grid(rects["grid"])
             self._draw_race(rects["race"])
@@ -818,11 +820,11 @@ class SimulationLoadingView(arcade.View):
         left, bottom, height = 40, 60, 8
         # Termina 20 px antes do botao "Assistir ao vivo" (x = width - 500), para nao cobri-lo.
         bar_w = width - 560
-        arcade.draw_lbwh_rectangle_filled(left, bottom, bar_w, height, (33, 42, 53))
+        draw_card(left, bottom, bar_w, height, (33, 42, 53))
         fill = ERROR_COLOR if self._error is not None else PRIMARY_TEXT_COLOR
         fraction = progress_fraction(self._progress)
         if fraction > 0:
-            arcade.draw_lbwh_rectangle_filled(left, bottom, bar_w * fraction, height, fill)
+            draw_card(left, bottom, bar_w * fraction, height, fill)
 
     def _preview_for(self, circuit_id: str, bounds: tuple) -> tuple[
         TrackMap | None, str | None
@@ -886,8 +888,7 @@ class SimulationLoadingView(arcade.View):
 
     def _draw_grid(self, rect) -> None:
         left, _bottom, _w, _h = rect
-        # Teste visual: fundo preto na caixa do grid, para ver se o contraste melhora.
-        self._panel(rect, "GRID DE LARGADA", "grid-title", fill=(0, 0, 0))
+        self._panel(rect, "GRID DE LARGADA", "grid-title")
         top = self._grid_top(rect)
         if not self._grid_loaded:
             message = "Carregando o grid…"
@@ -932,11 +933,11 @@ class SimulationLoadingView(arcade.View):
         track_top, track_bottom, thumb_h, travel, max_scroll = layout
         left, _bottom, width, _height = rect
         track_x = left + width - 12
-        arcade.draw_lbwh_rectangle_filled(
+        draw_card(
             track_x, track_bottom, 4, track_top - track_bottom, _SCROLLBAR_COLOR
         )
         thumb_top = track_top - travel * self._grid_scroll / max_scroll
-        arcade.draw_lbwh_rectangle_filled(
+        draw_card(
             track_x, thumb_top - thumb_h, 4, thumb_h, SECONDARY_TEXT_COLOR
         )
 
@@ -989,12 +990,12 @@ class SimulationLoadingView(arcade.View):
         bar_w = 26
         bar_top = top - 26
         bar_h = height - 26
-        arcade.draw_lbwh_rectangle_filled(x, bar_top - bar_h, bar_w, bar_h, (33, 42, 53))
+        draw_card(x, bar_top - bar_h, bar_w, bar_h, (33, 42, 53))
         for weather_range in schedule.ranges():
             span = (weather_range.end_lap - weather_range.start_lap + 1) / total * bar_h
             segment_top = bar_top - (weather_range.start_lap - 1) / total * bar_h
             color = WEATHER_TIMELINE_COLORS.get(weather_range.weather, _WEATHER_FALLBACK_COLOR)
-            arcade.draw_lbwh_rectangle_filled(x, segment_top - span, bar_w, span, color)
+            draw_card(x, segment_top - span, bar_w, span, color)
         self._draw_text(
             "weather-summary",
             schedule.compact_summary(),
@@ -1117,6 +1118,8 @@ def _rounded(
 ) -> None:
     """Painel de cantos arredondados, o mesmo desenho das outras telas."""
 
+    if min(width, height) >= 12:
+        draw_shadow(left, bottom, width, height, radius)
     draw_rounded_panel(left, bottom, width, height, radius, fill, border)
 
 

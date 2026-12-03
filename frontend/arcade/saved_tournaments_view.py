@@ -34,6 +34,7 @@ from frontend.arcade.saved_tournaments import (
     rerun_runner,
     session_from_outcome,
 )
+from frontend.arcade.screen_chrome import content_fit, draw_card, draw_header
 from frontend.arcade.theme import (
     ERROR_COLOR,
     MENU_BACKGROUND_COLOR,
@@ -84,7 +85,7 @@ _RENAME_REPEAT_START = 0.12
 _RENAME_REPEAT_MIN = 0.03
 _RENAME_REPEAT_ACCEL = 0.9
 _RENAME_HOLD_TIMEOUT = 1.0
-_TITLE_X = 200
+_TITLE_X = 214
 _TOURNAMENT = "tournament"
 _RACE = "race"
 # Itens por pagina ao carregar a lista. Pequeno para a primeira pagina chegar
@@ -505,7 +506,7 @@ class SavedTournamentsView(arcade.View):
         nunca deixa uma escala antiga para o proximo evento de mouse ou quadro.
         """
 
-        return CanvasFit.fit((DESIGN_WIDTH, DESIGN_HEIGHT), self.window.get_size())
+        return content_fit(self.window.get_size())
 
     def _canvas_camera(self) -> arcade.Camera2D:
         """Camera que desenha formas em unidades de design, escaladas e centralizadas."""
@@ -689,9 +690,9 @@ class SavedTournamentsView(arcade.View):
             return
         top, bottom, thumb_h, travel, max_scroll = geometry
         track_x = DESIGN_WIDTH - 30
-        arcade.draw_lbwh_rectangle_filled(track_x, bottom, 4, top - bottom, _BUTTON_BG)
+        draw_card(track_x, bottom, 4, top - bottom, _BUTTON_BG)
         thumb_top = top - travel * self._scroll / max_scroll
-        arcade.draw_lbwh_rectangle_filled(
+        draw_card(
             track_x, thumb_top - thumb_h, 4, thumb_h, SECONDARY_TEXT_COLOR
         )
 
@@ -986,9 +987,10 @@ class SavedTournamentsView(arcade.View):
         por ``_draw_label``, que os desenha na camera padrao para continuarem nitidos.
         """
 
-        self.clear()
+        self.clear(color=MENU_BACKGROUND_COLOR)
         self._rename_area = None
         with self._canvas_camera().activate():
+            draw_header(self.window, 190, DESIGN_HEIGHT - 64)
             # Cabecalho: titulo e status, em unidades de design.
             self._draw_label(self._title, _TITLE_X, DESIGN_HEIGHT - 64)
             self._subtitle.text = self._status
@@ -998,7 +1000,7 @@ class SavedTournamentsView(arcade.View):
             for index in self._visible_indices():
                 kind, item, (name, stages, details) = self._rows[index]
                 left, bottom, width, row_height = self._row_rect(index)
-                arcade.draw_lbwh_rectangle_filled(left, bottom, width, row_height, _ROW_BG)
+                draw_card(left, bottom, width, row_height, _ROW_BG)
                 if self._renaming == (kind, item["id"]):
                     self._draw_rename_text(
                         left, bottom, width, row_height, len(self._action_keys(kind, item))
@@ -1018,7 +1020,7 @@ class SavedTournamentsView(arcade.View):
                     background = _DANGER_HOVER if hover else _DANGER_BG
                 else:
                     background = _BUTTON_HOVER if hover else _BUTTON_BG
-                arcade.draw_lbwh_rectangle_filled(
+                draw_card(
                     left, bottom, width, button_height, background
                 )
                 text = self._label_texts[label]

@@ -37,6 +37,12 @@ from frontend.arcade.grid_editor import (
     parse_grid_size,
 )
 from frontend.arcade.grid_picker import PairPicker, pair_id
+from frontend.arcade.screen_chrome import (
+    content_fit,
+    draw_card,
+    draw_card_outline,
+    draw_header,
+)
 from frontend.arcade.theme import (
     ERROR_COLOR,
     MENU_BACKGROUND_COLOR,
@@ -349,10 +355,10 @@ class GridView(arcade.View):
 
     def _draw_size_dialog(self, width: int, height: int) -> None:
         layout = self._size_layout()
-        arcade.draw_lbwh_rectangle_filled(0, 0, width, height, (0, 0, 0, 170))
+        draw_card(0, 0, width, height, (0, 0, 0, 170))
         left, bottom, panel_w, panel_h = layout["panel"]
-        arcade.draw_lbwh_rectangle_filled(left, bottom, panel_w, panel_h, PANEL_COLOR)
-        arcade.draw_lbwh_rectangle_outline(
+        draw_card(left, bottom, panel_w, panel_h, PANEL_COLOR)
+        draw_card_outline(
             left, bottom, panel_w, panel_h, PANEL_BORDER_COLOR, 1
         )
         self._draw_text(
@@ -373,8 +379,8 @@ class GridView(arcade.View):
             11,
         )
         f_left, f_bottom, f_w, f_h = layout["field"]
-        arcade.draw_lbwh_rectangle_filled(f_left, f_bottom, f_w, f_h, _BUTTON_BG)
-        arcade.draw_lbwh_rectangle_outline(
+        draw_card(f_left, f_bottom, f_w, f_h, _BUTTON_BG)
+        draw_card_outline(
             f_left, f_bottom, f_w, f_h, _PRIMARY_BG, 2
         )
         shown = self._size_text or ""
@@ -394,7 +400,7 @@ class GridView(arcade.View):
             ("confirm", "Montar grid", True),
         ):
             b_left, b_bottom, b_w, b_h = layout[key]
-            arcade.draw_lbwh_rectangle_filled(
+            draw_card(
                 b_left, b_bottom, b_w, b_h, _PRIMARY_BG if primary else _BUTTON_BG
             )
             self._draw_text(
@@ -591,17 +597,17 @@ class GridView(arcade.View):
         thumb_top = list_top - travel * min(offset, max_offset) / max_offset
         # Dentro do painel, a direita das linhas (que terminam 20 px antes da borda).
         x = left + panel_w - 14
-        arcade.draw_lbwh_rectangle_filled(x, list_bottom, 6, rail_h, (33, 42, 53))
-        arcade.draw_lbwh_rectangle_filled(
+        draw_card(x, list_bottom, 6, rail_h, (33, 42, 53))
+        draw_card(
             x, thumb_top - thumb_h, 6, thumb_h, (111, 127, 148)
         )
 
     def _draw_race_popup(self, width: int, height: int) -> None:
         layout = self._popup_layout()
-        arcade.draw_lbwh_rectangle_filled(0, 0, width, height, (0, 0, 0, 170))
+        draw_card(0, 0, width, height, (0, 0, 0, 170))
         left, bottom, panel_w, panel_h = layout["panel"]
-        arcade.draw_lbwh_rectangle_filled(left, bottom, panel_w, panel_h, PANEL_COLOR)
-        arcade.draw_lbwh_rectangle_outline(
+        draw_card(left, bottom, panel_w, panel_h, PANEL_COLOR)
+        draw_card_outline(
             left, bottom, panel_w, panel_h, PANEL_BORDER_COLOR, 1
         )
         self._draw_text(
@@ -620,7 +626,7 @@ class GridView(arcade.View):
             ("season_next", "›", position < len(seasons) - 1),
         ):
             b_left, b_bottom, b_w, b_h = layout[key]
-            arcade.draw_lbwh_rectangle_filled(
+            draw_card(
                 b_left, b_bottom, b_w, b_h, _BUTTON_BG if enabled else (30, 36, 46)
             )
             self._draw_text(
@@ -635,8 +641,8 @@ class GridView(arcade.View):
             )
         y_left, y_bottom, y_w, y_h = layout["year"]
         typing = self._popup_year_text is not None
-        arcade.draw_lbwh_rectangle_filled(y_left, y_bottom, y_w, y_h, _BUTTON_BG)
-        arcade.draw_lbwh_rectangle_outline(
+        draw_card(y_left, y_bottom, y_w, y_h, _BUTTON_BG)
+        draw_card_outline(
             y_left,
             y_bottom,
             y_w,
@@ -693,7 +699,7 @@ class GridView(arcade.View):
             )
         for index, source, (r_left, r_bottom, r_w, r_h) in rows:
             current = index == self._source_index
-            arcade.draw_lbwh_rectangle_filled(
+            draw_card(
                 r_left, r_bottom, r_w, r_h, _SELECTED_BG if current else (30, 42, 56)
             )
             label_text = self._text(
@@ -706,7 +712,7 @@ class GridView(arcade.View):
             self._fit_label(label_text, r_w - 20, 11)
             self._draw_label(label_text, r_left + 10, r_bottom + r_h / 2)
         c_left, c_bottom, c_w, c_h = layout["close"]
-        arcade.draw_lbwh_rectangle_filled(c_left, c_bottom, c_w, c_h, _BUTTON_BG)
+        draw_card(c_left, c_bottom, c_w, c_h, _BUTTON_BG)
         self._draw_text(
             "pop:close",
             "Fechar",
@@ -849,10 +855,10 @@ class GridView(arcade.View):
     def _draw_picker(self, width: int, height: int) -> None:
         layout = self._picker_layout()
         # Cobre o canvas inteiro, para que nada por baixo receba clique ou desenho.
-        arcade.draw_lbwh_rectangle_filled(0, 0, width, height, (0, 0, 0, 170))
+        draw_card(0, 0, width, height, (0, 0, 0, 170))
         left, bottom, panel_w, panel_h = layout["panel"]
-        arcade.draw_lbwh_rectangle_filled(left, bottom, panel_w, panel_h, PANEL_COLOR)
-        arcade.draw_lbwh_rectangle_outline(
+        draw_card(left, bottom, panel_w, panel_h, PANEL_COLOR)
+        draw_card_outline(
             left, bottom, panel_w, panel_h, PANEL_BORDER_COLOR, 1
         )
         picker = self._picker
@@ -875,7 +881,7 @@ class GridView(arcade.View):
             anchor_x="right",
         )
         s_left, s_bottom, s_w, s_h = layout["search"]
-        arcade.draw_lbwh_rectangle_filled(s_left, s_bottom, s_w, s_h, _BUTTON_BG)
+        draw_card(s_left, s_bottom, s_w, s_h, _BUTTON_BG)
         query_x, query_y = s_left + 10, s_bottom + s_h / 2
         query_label = self._text(
             "pk:query",
@@ -904,7 +910,7 @@ class GridView(arcade.View):
             r_left, r_bottom, r_w, r_h = rect
             chosen = pair_id(entry) in picker.selected
             blocked = picker.blocked_reason(entry)
-            arcade.draw_lbwh_rectangle_filled(
+            draw_card(
                 r_left, r_bottom, r_w, r_h, _SELECTED_BG if chosen else (30, 42, 56)
             )
             label = f"{'✓ ' if chosen else ''}{entry['driver_name']} · {entry['team_name']}"
@@ -924,7 +930,7 @@ class GridView(arcade.View):
             ("confirm", f"Adicionar ({len(picker.selected)})", True),
         ):
             b_left, b_bottom, b_w, b_h = layout[key]
-            arcade.draw_lbwh_rectangle_filled(
+            draw_card(
                 b_left, b_bottom, b_w, b_h, _PRIMARY_BG if primary else _BUTTON_BG
             )
             self._draw_text(
@@ -952,7 +958,7 @@ class GridView(arcade.View):
         nunca deixa uma escala antiga para o proximo evento de mouse ou quadro.
         """
 
-        return CanvasFit.fit((DESIGN_WIDTH, DESIGN_HEIGHT), self.window.get_size())
+        return content_fit(self.window.get_size())
 
     def _canvas_camera(self) -> arcade.Camera2D:
         """Camera que desenha formas em unidades de design, escaladas e centralizadas."""
@@ -1567,15 +1573,16 @@ class GridView(arcade.View):
     # -- desenho -----------------------------------------------------------------
 
     def on_draw(self) -> None:
-        self.clear()
+        self.clear(color=MENU_BACKGROUND_COLOR)
         width, height = DESIGN_WIDTH, DESIGN_HEIGHT
         # Formas e tabelas ficam na camera de design; os textos saem por
         # _draw_label, que volta para a camera padrao da janela.
         with self._canvas_camera().activate():
+            draw_header(self.window, 30)
             self._draw_text(
                 "title",
                 "Pilotos e grid",
-                40,
+                56,
                 height - 60,
                 PRIMARY_TEXT_COLOR,
                 26,
@@ -1607,10 +1614,10 @@ class GridView(arcade.View):
     def _draw_source_selector(self, height: int) -> None:
         top = height - 150
         display_left, display_w = self._source_display_bounds()
-        arcade.draw_lbwh_rectangle_filled(
+        draw_card(
             display_left, top, display_w, _SOURCE_ROW_H, PANEL_COLOR
         )
-        arcade.draw_lbwh_rectangle_outline(
+        draw_card_outline(
             display_left, top, display_w, _SOURCE_ROW_H, PANEL_BORDER_COLOR, 1
         )
         label = self._sources[self._source_index].label
@@ -1639,10 +1646,10 @@ class GridView(arcade.View):
         )
         if self._sources[self._source_index].mode == "random":
             left, bottom, width, field_height = self._seed_bounds()
-            arcade.draw_lbwh_rectangle_filled(
+            draw_card(
                 left, bottom, width, field_height, PANEL_COLOR
             )
-            arcade.draw_lbwh_rectangle_outline(
+            draw_card_outline(
                 left,
                 bottom,
                 width,
@@ -1709,7 +1716,7 @@ class GridView(arcade.View):
                 break
             driver_id = entry["driver_id"]
             if driver_id == self._selected:
-                arcade.draw_lbwh_rectangle_filled(
+                draw_card(
                     36, y - 10, self._panel_left() - 60, ROW_HEIGHT - 2, _SELECTED_BG
                 )
             attributes = entry["attributes"]
@@ -1801,8 +1808,8 @@ class GridView(arcade.View):
         left, rail_w, thumb_w, travel, max_scroll = metrics
         thumb_x = left + travel * self._hscroll / max_scroll
         y, h = 62, 6
-        arcade.draw_lbwh_rectangle_filled(left, y, rail_w, h, (33, 42, 53))
-        arcade.draw_lbwh_rectangle_filled(thumb_x, y, thumb_w, h, (111, 127, 148))
+        draw_card(left, y, rail_w, h, (33, 42, 53))
+        draw_card(thumb_x, y, thumb_w, h, (111, 127, 148))
 
     def _panel_region(self) -> tuple[float, float]:
         """(base, topo) da area rolavel da caixa, abaixo da linha de posicao."""
@@ -1855,8 +1862,8 @@ class GridView(arcade.View):
         rail_bottom, rail_top, rail_h, thumb_h, travel, max_scroll = metrics
         thumb_top = rail_top - travel * min(self._scroll, max_scroll) / max_scroll
         left, width = 6, 6
-        arcade.draw_lbwh_rectangle_filled(left, rail_bottom, width, rail_h, (33, 42, 53))
-        arcade.draw_lbwh_rectangle_filled(
+        draw_card(left, rail_bottom, width, rail_h, (33, 42, 53))
+        draw_card(
             left, thumb_top - thumb_h, width, thumb_h, (111, 127, 148)
         )
 
@@ -1866,10 +1873,10 @@ class GridView(arcade.View):
         # Topo da caixa alinhado ao cabecalho do grid (y=height-200, texto) e base
         # alinhada ao fim das linhas de pilotos (y=80).
         box_top = height - 190
-        arcade.draw_lbwh_rectangle_filled(
+        draw_card(
             left, bottom, width - left - 40, box_top - bottom, PANEL_COLOR
         )
-        arcade.draw_lbwh_rectangle_outline(
+        draw_card_outline(
             left, bottom, width - left - 40, box_top - bottom, PANEL_BORDER_COLOR, 1
         )
         if self._draft is None or self._selected is None:
@@ -2002,7 +2009,7 @@ class GridView(arcade.View):
                 continue
             b_left, b_bottom, b_w, b_h = rect
             color = _BUTTON_HOVER if self._hover == key else _BUTTON_BG
-            arcade.draw_lbwh_rectangle_filled(b_left, b_bottom, b_w, b_h, color)
+            draw_card(b_left, b_bottom, b_w, b_h, color)
             _draw_step_sign(b_left + b_w / 2, b_bottom + b_h / 2, key.startswith("plus:"))
         self._unclip_panel_region()
 
@@ -2053,7 +2060,7 @@ class GridView(arcade.View):
                 color = _PRIMARY_HOVER if hover else _PRIMARY_BG
             else:
                 color = _BUTTON_HOVER if hover else _BUTTON_BG
-            arcade.draw_lbwh_rectangle_filled(left, bottom, w, h, color)
+            draw_card(left, bottom, w, h, color)
             if key.startswith(("minus:", "plus:")):
                 # Sinais desenhados como linhas: nao dependem do glifo da fonte.
                 _draw_step_sign(left + w / 2, bottom + h / 2, key.startswith("plus:"))
