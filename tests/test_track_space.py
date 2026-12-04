@@ -239,6 +239,8 @@ class SpatialExclusionTest(unittest.TestCase):
                 _rectangles_overlap,
             )
 
+            # Erro de pilotagem sobrepoe corpos de proposito; aqui a exclusao.
+            kwargs["driver_errors"] = None
             samples = original(*args, **kwargs)
             track = args[1]
             for before, after in zip(samples, samples[1:]):

@@ -31,6 +31,7 @@ from f1_simulator.domain.attribute_effects import (
     consistency_scale,
     detailed_degradation_factor,
 )
+from f1_simulator.domain.driver_error import ASSUMED_DRIVER_ERROR, DriverErrors
 from f1_simulator.domain.dynamic_usage import (
     DynamicUsageParameters,
     curvature_profile,
@@ -95,18 +96,26 @@ from f1_simulator.domain.track_geometry import TrackGeometry
 from f1_simulator.domain.track_space import (
     ASSUMED_CAR_LENGTH_M,
     ASSUMED_CAR_WIDTH_M,
+    ASSUMED_FOLLOW_BRAKING_MS2,
+    ASSUMED_FOLLOW_GAP_M,
     ASSUMED_LANE_CHANGE_MIN_MS,
     ASSUMED_LANE_CHANGE_MS,
     ASSUMED_LANE_CHANGE_SPEED_RATIO,
     ASSUMED_LINE_AMPLITUDE,
     ASSUMED_LINE_WAVELENGTH_M,
     ASSUMED_LINE_WAVELENGTH_SPREAD_M,
+    ASSUMED_OPENING_LATERAL_MS,
+    ASSUMED_OPENING_M,
     ASSUMED_PASS_ABORT_GAP_M,
     ASSUMED_START_STRAIGHT_M,
     ASSUMED_START_STRAIGHT_SPREAD_M,
+    ASSUMED_TOW_GAIN,
+    ASSUMED_TOW_RANGE_M,
     DRIVER_LINES_VERSION,
     LANE_CHANGE_VERSION,
+    OPENING_PACK_VERSION,
     PASS_OPPORTUNITY_VERSION,
+    RACECRAFT_VERSION,
     CarSpaceState,
     FieldSample,
     MotionIncrement,
@@ -179,6 +188,10 @@ GRID_ROW_SPACING_M = 10.0
 #: roçar. Hipotese de apresentacao.
 GRID_LATERAL_OFFSET_M = 2.0
 
+
+#: Sob SC/VSC o carro e pouco exigido: so esta fracao das quebras sorteadas em
+#: ritmo pleno se confirma. Hipotese assumida (neutralized-mechanical-assumed-v1).
+ASSUMED_NEUTRALIZED_MECHANICAL_SHARE = 0.25
 
 def _lap_crossing_times_ms(
     samples: tuple[FieldSample, ...],
@@ -1571,14 +1584,18 @@ def simulate_2d_race(
             # so se confirma na mesma fracao do acidente individual. Decidido no
             # ponto da falha, vale tambem para o sorteio anterior a bandeira.
             if (
-                failure[1] == "weather"
-                and race_control is not None
+                race_control is not None
                 and control_state.status in (SC, VSC)
                 and rng.uniform01(
-                    f"weather-crash-neutralized:{car.driver_id}:"
+                    f"{'weather-crash' if failure[1] == 'weather' else 'mechanical'}"
+                    f"-neutralized:{car.driver_id}:"
                     f"{int(failure[0] // lap_length_m)}"
                 )
-                >= race_control.neutralized_solo_crash_multiplier
+                >= (
+                    race_control.neutralized_solo_crash_multiplier
+                    if failure[1] == "weather"
+                    else ASSUMED_NEUTRALIZED_MECHANICAL_SHARE
+                )
             ):
                 del scheduled_failures[car.driver_id]
             else:
@@ -2116,6 +2133,14 @@ def simulate_2d_race(
         on_sample=_on_sample,
         check_cancelled=check_cancelled,
         contact_events=contact_events,
+        driver_errors=DriverErrors(
+            {
+                did: attrs.composure
+                for did, attrs in attributes_by_id.items()
+                if attrs is not None
+            },
+            aggression_by_id,
+        ),
         # Agua na pista: um impacto real tem mais chance de virar abandono
         # (contato x (1 + agua), o mesmo multiplicador do #120).
         contact_risk=lambda: contact_risk_multiplier
@@ -2341,6 +2366,21 @@ def simulate_2d_race(
                     "amplitude_of_usable": ASSUMED_LINE_AMPLITUDE,
                     "wavelength_m": ASSUMED_LINE_WAVELENGTH_M,
                     "wavelength_spread_m": ASSUMED_LINE_WAVELENGTH_SPREAD_M,
+                },
+                "opening_pack": {
+                    "origin": "assumed",
+                    "parameter_version": OPENING_PACK_VERSION,
+                    "distance_m": ASSUMED_OPENING_M,
+                    "lateral_ms": ASSUMED_OPENING_LATERAL_MS,
+                },
+                "driver_error": ASSUMED_DRIVER_ERROR.as_dict(),
+                "racecraft": {
+                    "origin": "assumed",
+                    "parameter_version": RACECRAFT_VERSION,
+                    "follow_braking_ms2": ASSUMED_FOLLOW_BRAKING_MS2,
+                    "follow_gap_m": ASSUMED_FOLLOW_GAP_M,
+                    "tow_gain": ASSUMED_TOW_GAIN,
+                    "tow_range_m": ASSUMED_TOW_RANGE_M,
                 },
                 "side_contact": {
                     **ASSUMED_CONTACT.as_dict(),

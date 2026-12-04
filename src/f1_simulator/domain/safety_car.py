@@ -38,7 +38,7 @@ class SafetyCarParameters:
     safety car e abaixo do ritmo de corrida, como o tempo minimo da F1.
     """
 
-    version: str = "safety-car-assumed-v3"
+    version: str = "safety-car-assumed-v4"
     origin: str = "assumed"
     catch_up_lap_time_factor: float = 1.40
     leading_lap_time_factor: float = 2.00
@@ -64,6 +64,8 @@ class SafetyCarParameters:
 
 
 ASSUMED_SAFETY_CAR = SafetyCarParameters()
+#: Frenagem (m/s^2) que o lider consegue usar para ficar atras na captura.
+PICKUP_BRAKING_MS2 = 15.0
 
 
 class SafetyCar:
@@ -104,6 +106,10 @@ class SafetyCar:
         self.speed_ms = 0.0
         #: Teto imposto de fora (espera pelo lider na relargada pos-vermelha).
         self.speed_limit_ms: float | None = None
+        #: Fracao do ritmo seco que pista, chuva e pneu deixam ao lider. Sem
+        #: ela o safety car anda no seco, a fila molhada quase nao o alcanca e a
+        #: neutralizacao se arrasta.
+        self.condition = 1.0
         self.formed = False
         self._unlap_authorized = False
         self._unlapping: set[str] = set()
@@ -265,7 +271,12 @@ class SafetyCar:
             if self.phase == COLLECTING
             else p.leading_lap_time_factor
         )
-        self.speed_ms = self._reference_speed(self.distance_m) / factor
+        # O ritmo do lider ja vem reduzido pelo fator de busca; devolve-o para
+        # sobrar so o efeito das condicoes.
+        self.condition = min(1.0, leader.speed_scale * p.catch_up_lap_time_factor)
+        self.speed_ms = (
+            self._reference_speed(self.distance_m) * self.condition / factor
+        )
         if self.speed_limit_ms is not None:
             self.speed_ms = min(self.speed_ms, self.speed_limit_ms)
         before = self.distance_m % self.lap_length_m
@@ -283,6 +294,10 @@ class SafetyCar:
             if (
                 leader.pit_state is None
                 and gap <= p.pickup_distance_m
+                # Um lider que sai da pit lane colado e rapido demais passa do
+                # safety car; dar a fila como assumida prenderia os demais.
+                and leader.speed_ms**2 - self.speed_ms**2
+                <= 2.0 * PICKUP_BRAKING_MS2 * gap
                 and not any(
                     car is not leader
                     and car.pit_state is None
@@ -337,7 +352,7 @@ class SafetyCar:
             return own_target_ms * p.unlap_speed_factor
         # Enquanto o lider nao encosta, quem se agrupa segue no ritmo de busca;
         # no ritmo da fila ninguem alcancaria o safety car.
-        pace = self._reference_speed(car.distance_m) / (
+        pace = self._reference_speed(car.distance_m) * self.condition / (
             p.catch_up_lap_time_factor
             if self.phase == COLLECTING
             else p.leading_lap_time_factor
