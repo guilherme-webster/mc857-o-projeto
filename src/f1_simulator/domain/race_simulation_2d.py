@@ -759,6 +759,7 @@ def simulate_2d_race(
                 compulsory_wear_target_laps=target,
                 reference_lap_ms=entry.get("reference_lap_ms", 90_000.0),
                 weather_switch_bias=entry.get("weather_switch_bias", 1.0),
+                compound_choice=pit_planning.compound_choice,
             )
             strategy_plans[did] = {
                 "mode": "custom" if entry.get("strategy") is not None else "heuristic",
