@@ -16,13 +16,16 @@ from dataclasses import dataclass
 from math import ceil, floor, isfinite
 from typing import Literal, Protocol
 
+from f1_simulator.domain.driver_attributes import ASSUMED_ATTRIBUTE_RANGES
 from f1_simulator.domain.fuel import FuelPlan
 from f1_simulator.domain.model_parameters import ModelParameters, TrackParameters
 from f1_simulator.domain.random_source import RandomSource
 from f1_simulator.domain.tyres import TyreSet, tyre_penalty_ms
 from f1_simulator.domain.wet_tyres import (
     ASSUMED_WET_TYRES,
+    INTERMEDIATE,
     SLICK,
+    WET,
     WET_COMPOUNDS,
     WetTyreParameters,
     best_tyre_class,
@@ -56,12 +59,16 @@ class PitDecision:
     so de pneus porque o tanque ja cobre o resto.
 
     ``reason`` explica o motivo que levou a politica a decidir a parada.
+    ``deferrable`` marca a parada que pode esperar uma volta (troca por clima
+    ou oportunidade sob SC/VSC): o motor a adia para nao chamar os dois carros
+    da equipe juntos. Paradas por pneu gasto ou regra obrigatoria nao esperam.
     """
 
     pit: bool
     compound: str | None = None
     refuel_kg: float | None = None
     reason: str | None = None
+    deferrable: bool = False
 
     def __post_init__(self) -> None:
         if self.pit and not self.compound:
@@ -223,6 +230,80 @@ def draw_fuel_traits(
 #: Quanto a agressividade e o acaso mudam o vies de troca por chuva (#120).
 WEATHER_SWITCH_BIAS_PER_AGGRESSION = 0.6
 WEATHER_SWITCH_BIAS_NOISE = 0.2
+
+
+#: Reacao ao clima, toda ancorada na agressividade (``aggression_position``:
+#: 0 no extremo cauteloso da faixa de sorteio, 1 no agressivo). Duas partes
+#: que se somam, ambas heuristicas e nao calibradas:
+#:
+#: - hesitacao, em fracao de agua: ``SPAN * posicao + NOISE * u``. O piloto
+#:   enxerga a agua deslocada por ela (para menos quando molha, para mais
+#:   quando seca) tanto para escolher a classe de pneu quanto para calcular a
+#:   perda que paga a parada. Na v3 ela so valia para a classe: o custo,
+#:   avaliado na agua real, fazia todos cruzarem o limite na mesma volta
+#:   (COTA: oito carros com 62% de agua). O maximo (0,28) fica abaixo do que
+#:   impediria a troca com a pista saturada;
+#: - atraso de reacao, em voltas, contado depois que a troca passa a
+#:   compensar: ``floor(MAX_LAPS * posicao + u)``, de 0 (cauteloso) a
+#:   ``MAX_LAPS`` (agressivo). Na v3 era uniforme de 0 a 1-3 voltas e um terco
+#:   do pelotao nao esperava nada.
+WEATHER_HESITATION_AGGRESSION_SPAN = 0.20
+WEATHER_HESITATION_NOISE_WATER = 0.08
+WEATHER_REACTION_MAX_LAPS = 3
+WEATHER_REACTION_VERSION = "heuristic-weather-reaction-v4"
+WEATHER_AGGRESSION_RANGE = ASSUMED_ATTRIBUTE_RANGES.aggression
+
+
+def aggression_position(aggression: float) -> float:
+    """Onde a agressividade cai na faixa de sorteio, de 0 a 1 (pontas fixas)."""
+
+    if isinstance(aggression, bool) or not isfinite(aggression) or aggression < 0:
+        raise ValueError("agressividade invalida")
+    low, high = WEATHER_AGGRESSION_RANGE
+    return min(1.0, max(0.0, (aggression - low) / (high - low)))
+
+
+def draw_weather_hesitation(aggression: float, rng: RandomSource, label: str) -> float:
+    """Sorteie a hesitacao do piloto ao clima, em fracao de agua (0 a 0,28)."""
+
+    position = aggression_position(aggression)
+    return WEATHER_HESITATION_AGGRESSION_SPAN * position + (
+        WEATHER_HESITATION_NOISE_WATER * rng.uniform01(f"{label}:hesitation")
+    )
+
+
+def draw_weather_reaction_laps(
+    aggression: float, rng: RandomSource, label: str
+) -> int:
+    """Sorteie quantas voltas o piloto espera antes de trocar por clima.
+
+    ``floor(MAX_LAPS * posicao + u)``: o mais cauteloso nunca espera, o mais
+    agressivo espera ``MAX_LAPS`` voltas, e os do meio caem entre as duas
+    voltas inteiras mais proximas da sua posicao.
+    """
+
+    position = aggression_position(aggression)
+    laps = int(
+        WEATHER_REACTION_MAX_LAPS * position + rng.uniform01(f"{label}:reaction")
+    )
+    return min(WEATHER_REACTION_MAX_LAPS, laps)
+
+
+#: Quanto da vida tipica do pneu pode restar para o piloto aproveitar o box
+#: mais barato sob SC/VSC. Ate aqui era 0,25 para todos
+#: (``opportunistic_remaining_life_fraction``) e, num VSC com pneus de idades
+#: parecidas, os 20 carros paravam juntos (COTA, volta 51). Agora cada piloto
+#: sorteia a sua fracao, uniforme em ``[0; 0,50]`` (media 0,25, a mesma de
+#: antes), uma vez por corrida. Heuristica, nao calibrada.
+OPPORTUNISTIC_FRACTION_RANGE = (0.0, 0.50)
+OPPORTUNISTIC_FRACTION_VERSION = "heuristic-sc-opportunism-v1"
+
+
+def draw_opportunistic_fraction(rng: RandomSource, label: str) -> float:
+    """Sorteie a fracao de vida restante que o piloto aceita trocar sob SC/VSC."""
+
+    low, high = OPPORTUNISTIC_FRACTION_RANGE
+    return low + (high - low) * rng.uniform01(f"{label}:opportunism")
 
 
 def draw_weather_switch_bias(
@@ -601,6 +682,10 @@ class HeuristicPitStrategy:
         "_tyre_management_factor",
         "_compulsory_wear_target_laps",
         "_weather_switch_bias",
+        "_weather_reaction_laps",
+        "_weather_hesitation",
+        "_opportunistic_fraction",
+        "_weather_since",
         "_wet_tyres",
     )
 
@@ -618,6 +703,9 @@ class HeuristicPitStrategy:
         wet_tyres: WetTyreParameters = ASSUMED_WET_TYRES,
         reference_lap_ms: float = 90_000.0,
         weather_switch_bias: float = 1.0,
+        weather_reaction_laps: int = 0,
+        weather_hesitation: float = 0.0,
+        opportunistic_fraction: float | None = None,
     ) -> None:
         """Construa uma politica pura e valide todo o catalogo antes da corrida.
 
@@ -690,6 +778,25 @@ class HeuristicPitStrategy:
         self._wet_tyres = wet_tyres
         self._reference_lap_ms = float(reference_lap_ms)
         self._weather_switch_bias = float(weather_switch_bias)
+        self._weather_reaction_laps = int(weather_reaction_laps)
+        if (
+            isinstance(weather_hesitation, bool)
+            or not isfinite(weather_hesitation)
+            or not 0.0 <= weather_hesitation <= 1.0
+        ):
+            raise ValueError("weather_hesitation deve estar em [0, 1]")
+        self._weather_hesitation = float(weather_hesitation)
+        if opportunistic_fraction is not None and (
+            isinstance(opportunistic_fraction, bool)
+            or not isfinite(opportunistic_fraction)
+            or not 0.0 <= opportunistic_fraction <= 1.0
+        ):
+            raise ValueError("opportunistic_fraction deve estar em [0, 1]")
+        self._opportunistic_fraction = (
+            None if opportunistic_fraction is None else float(opportunistic_fraction)
+        )
+        # Volta em que a troca por clima passou a compensar; ``None`` sem ela.
+        self._weather_since: int | None = None
 
     def decide(self, state: StrategyState) -> PitDecision:
         """Decida a parada sem sortear nem manter estado interno mutavel.
@@ -719,8 +826,15 @@ class HeuristicPitStrategy:
         wet_class = None
         if state.surface_water is not None:
             switch = self._weather_switch(state)
-            if switch is not None:
-                return switch
+            if switch is None:
+                self._weather_since = None
+            else:
+                if self._weather_since is None:
+                    self._weather_since = state.lap_number
+                waited = state.lap_number - self._weather_since
+                # Durante a espera as demais regras (combustivel) seguem valendo.
+                if state.free_tyre_change or waited >= self._weather_reaction_laps:
+                    return switch
             best = best_tyre_class(state.surface_water, self._wet_tyres)
             wet_class = None if best == SLICK else best
         if state.fuel is not None:
@@ -768,16 +882,42 @@ class HeuristicPitStrategy:
             target = best
             reason = f"Chuva: água atingiu {water * 100:.0f}%"
         if state.free_tyre_change:
-            return PitDecision(True, target, reason=reason)
-        grip = relative_grip(state.tyre.compound, water, self._wet_tyres)
+            return PitDecision(True, target, reason=reason, deferrable=True)
+        # A hesitacao vale para as duas perguntas: o pneu atual ainda serve e
+        # a troca ja paga a parada. Avaliar o custo na agua real fazia todos
+        # cruzarem o limite de custo na mesma volta (COTA: oito carros com 62%
+        # de agua), qualquer que fosse a hesitacao de cada um.
+        seen = self._seen_water(state.tyre.compound, water, best)
+        if best_tyre_class(seen, self._wet_tyres) == tyre_class(state.tyre.compound):
+            return None
+        grip = relative_grip(state.tyre.compound, seen, self._wet_tyres)
         loss_per_lap_ms = self._reference_lap_ms * (grip ** -0.6 - 1.0)
         horizon = min(remaining, self._wet_tyres.switch_horizon_laps)
         stop_cost_ms = (
             self._track.pit_loss_ms * state.pit_loss_factor * self._weather_switch_bias
         )
         if loss_per_lap_ms * horizon > stop_cost_ms:
-            return PitDecision(True, target, reason=reason)
+            return PitDecision(True, target, reason=reason, deferrable=True)
         return None
+
+    def _seen_water(self, compound: str, water: float, best: str) -> float:
+        """A agua como o piloto a enxerga, deslocada pela hesitacao.
+
+        Quando a pista molha (``best`` mais molhado que o pneu atual), a agua
+        e vista ``hesitation`` abaixo da real; quando seca, acima. Com ela o
+        piloto decide se o pneu atual ainda serve e quanto perde com ele, de
+        modo que cada um troca num ponto diferente da subida da agua.
+        """
+
+        if self._weather_hesitation == 0.0:
+            return water
+        rank = {SLICK: 0, INTERMEDIATE: 1, WET: 2}
+        shift = (
+            -self._weather_hesitation
+            if rank[best] > rank[tyre_class(compound)]
+            else self._weather_hesitation
+        )
+        return min(1.0, max(0.0, water + shift))
 
     def _decide_tyres(self, state: StrategyState) -> PitDecision:
         """Regra so de pneus: e o comportamento sem reabastecimento."""
@@ -844,6 +984,7 @@ class HeuristicPitStrategy:
                 True,
                 next_compound,
                 reason=f"Oportunidade sob {state.neutralization}: box mais barato ({state.tyre.compound} a {decision_age_laps:.1f}v)",
+                deferrable=True,
             )
 
         if self._old_tyre_cost_ms(state, decision_age_laps, horizon_laps) > (
@@ -957,10 +1098,12 @@ class HeuristicPitStrategy:
             state.tyre.compound
         ).typical_stint_laps
         remaining_life_laps = life_laps - decision_age_laps
-        return remaining_life_laps <= (
-            life_laps
-            * self._heuristics.opportunistic_remaining_life_fraction
+        fraction = (
+            self._opportunistic_fraction
+            if self._opportunistic_fraction is not None
+            else self._heuristics.opportunistic_remaining_life_fraction
         )
+        return remaining_life_laps <= life_laps * fraction
 
     def _is_extreme_overlife(
         self, state: StrategyState, decision_age_laps: float

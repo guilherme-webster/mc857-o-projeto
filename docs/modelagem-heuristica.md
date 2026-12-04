@@ -58,11 +58,15 @@ mesma versão de código, Python, parâmetros e dados, não entre versões.
 
 | Tema | Código | Parâmetros (versão) |
 |---|---|---|
-| Atributos e arquétipos | `domain/driver_attributes.py`, `application/generate_attributes.py` | `ASSUMED_ARCHETYPES` (`assumed-driver-attributes-v2`) |
-| Perfis fictícios nomeados | `configs/drivers/perfis-ficticios.json`, `adapters/driver_presets_json.py` | `fictional-driver-presets-v1` |
+| Atributos de piloto | `domain/driver_attributes.py`, `application/generate_attributes.py` | `ASSUMED_ATTRIBUTE_RANGES` (`assumed-driver-attributes-v4`) |
+| Perfis fictícios nomeados | `configs/drivers/perfis-ficticios.json`, `adapters/driver_presets_json.py` | `fictional-driver-presets-v2` |
 | Efeito dos atributos no tempo | `domain/attribute_effects.py` | `DETAILED_TYRE_MANAGEMENT` (`detailed-tyre-management-v2`) |
 | Disputa de posição | `domain/disputes.py` (arquivado em `TOBEDEFINED/disputes.py`; no 2D a disputa emerge da proximidade espacial) | `DEFAULT_DISPUTE_HEURISTICS` (`dispute-pressure-v1`) |
 | SC, VSC e bandeiras | `domain/race_control.py` | `HEURISTIC_RACE_CONTROL` (`heuristic-race-control-v2`) |
+| Safety car, bandeira vermelha e zona amarela no 2D | `domain/safety_car.py`, `domain/red_flag.py`, `domain/yellow_flag.py` | `safety-car-assumed-v4`, `red-flag-assumed-v4`, `yellow-zone-assumed-v1` (§5.1) |
+| Disputa, largada e erros de pilotagem no 2D | `domain/track_space.py`, `domain/driver_error.py` | `racecraft-assumed-v2`, `opening-pack-assumed-v1`, `passing-opportunity-revalidation-assumed-v2`, `driver-error-assumed-v2` (§6.4) |
+| Chances de incidente e resposta escolhidas pelo usuário | `application/run_grid_simulation.py` (`IncidentMultipliers`, `CrashResponse`, `MechanicalResponse`, `ASSUMED_MECHANICAL_HAZARD_SCALE`) | `assumed-mechanical-scale-v1` (§5.2) |
+| Reação ao clima | `domain/strategy.py` (`draw_weather_reaction_laps`, `draw_weather_hesitation`) | `heuristic-weather-reaction-v3` (§6.5) |
 | Paradas | `domain/strategy.py` (`HeuristicPitStrategy`) | `DEFAULT_HEURISTIC_PIT_PARAMETERS` (`heuristic-pit-v1`) |
 | Combustível por massa | `domain/fuel.py` (`FuelModelParameters`, `FuelPlan`, `fuel_lap`), `data/parameters/fuel-v1.json` | `fuel-trotman-v128-2022-2023` (coeficiente calibrado; consumo, reserva e fatores `assumed`) |
 | Reabastecimento estratégico | `domain/strategy.py` (`HeuristicPitStrategy` com `FuelStatus`, `FuelStrategyTraits`, `draw_fuel_traits`) | `heuristic-fuel-strategy-v1`; `DEFAULT_FUEL_TRAIT_HEURISTICS` (`heuristic-fuel-traits-v1`) |
@@ -80,27 +84,56 @@ mesma versão de código, Python, parâmetros e dados, não entre versões.
 
 ## 3. Atributos de piloto
 
-Cinco atributos, sorteados com semente dentro da faixa do arquétipo. Os fatores
-multiplicativos têm 1,0 como neutro.
+Quatro atributos, cada um sorteado com semente, de forma uniforme e
+independente, numa faixa única (`ASSUMED_ATTRIBUTE_RANGES`,
+`assumed-driver-attributes-v4`). Os fatores multiplicativos têm 1,0 como neutro.
 
-| Atributo | Efeito | aggressive | balanced | conservative |
-|---|---|---|---|---|
-| `pace_offset_pct` | Referência da volta × (1 + pct/100) | −0,60 a +0,40 | −0,60 a +0,40 | −0,60 a +0,40 |
-| `consistency_factor` | Desvio do ruído por volta | 1,10 a 1,40 | 0,90 a 1,10 | 0,70 a 0,95 |
-| `tyre_management_factor` | Degradação do pneu (amortecida, ver abaixo) | 1,15 a 1,45 | 0,90 a 1,10 | 0,65 a 0,90 |
-| `aggression` | Pressão do atacante e risco de contato | 1,20 a 1,50 | 0,90 a 1,10 | 0,60 a 0,85 |
-| `composure` | Firmeza do defensor sob pressão | 0,85 a 1,05 | 0,90 a 1,10 | 1,05 a 1,30 |
+| Atributo | Efeito | Faixa |
+|---|---|---|
+| `pace_offset_pct` | Velocidade de reta e de curva (negativo = mais rápido) | −0,60 a +0,40 |
+| `tyre_management_factor` | Degradação do pneu (amortecida, ver abaixo; maior = mais desgaste) | 0,65 a 1,45 |
+| `aggression` | Freada, ultrapassagem, gravidade do contato, erro de freada, aposta na chuva | 0,60 a 1,50 |
+| `composure` | Velocidade de curva, erro de freada, risco de acidente na chuva | 0,85 a 1,30 |
+
+**Arquétipo e consistência removidos (v4).** Até a v3 cada piloto sorteava
+um arquétipo (`aggressive`, `balanced`, `conservative`) cujas faixas acoplavam
+os atributos (o agressivo freava mais tarde, mas gastava mais pneu e errava
+mais), e havia um quinto atributo, `consistency_factor`. O rótulo do arquétipo
+só agia sozinho em ±1 volta no offset da parada, e a consistência só escalava
+um ruído de média zero (cerca de 1 a 3 s numa corrida inteira). Ambos foram
+removidos. Cada faixa da v4 é a união das três faixas da v3, então os perfis
+nomeados continuam válidos. Sem o acoplamento o balanceamento muda: um piloto
+pode sortear agressividade alta com boa gestão de pneu. Os números de
+balanceamento abaixo (posição média e vitórias por arquétipo) foram medidos na
+v3 e servem de histórico; não foram refeitos para a v4. Grids salvos antes da
+v4 continuam carregando: o `archetype` e o `consistency_factor` gravados são
+ignorados.
 
 **Efeito no tempo de volta do motor 2D (issue #139).** A tabela acima descreve
 o papel de cada atributo; no motor 2D, três deles também mudam o envelope físico
 do carro (`physics_for`, em `domain/speed_dynamics.py`), por ganhos heurísticos
-versionados em `DRIVER_PHYSICS_GAINS_VERSION` (`driver-physics-gains-v3`):
+versionados em `DRIVER_PHYSICS_GAINS_VERSION` (`driver-physics-gains-v4`):
 
-| Atributo | Atua em | Ganho | Faixa dos arquétipos → tempo de volta (Mônaco) |
+| Atributo | Atua em | Ganho | Faixa de sorteio → tempo de volta (Mônaco) |
 |---|---|---|---|
-| `pace_offset_pct` | velocidade de reta e de curva | 2,0 | −0,60 a +0,40 → −1,0% a +0,7% |
-| `composure` | velocidade de curva | 0,04 | 0,85 a 1,30 → +0,5% a −1,0% |
-| `aggression` | uso de aderência na freada | 0,25 | 0,60 a 1,50 → +0,6% a −0,6% |
+| `pace_offset_pct` | velocidade de reta e de curva | 1,0 | cerca de 0,7 s/volta de ponta a ponta (Interlagos) |
+| `composure` | velocidade de curva | 0,02 | cerca de 0,55 s/volta de ponta a ponta (Interlagos) |
+| `aggression` | uso de aderência na freada | 0,25 | cerca de 0,6 s/volta de ponta a ponta (Interlagos) |
+
+A v4 cortou ritmo (2,0 → 1,0) e compostura (0,04 → 0,02) pela metade: na v3
+valiam 1,4 e 1,1 s por volta em Interlagos e abriam buracos de dezenas de
+segundos. Os valores são de volta ideal seca; os números e medições da v3
+abaixo são históricos e não foram refeitos.
+
+**Velocidade de reta e aceleração base por piloto.** Além dos quatro
+atributos, cada piloto sorteia `v_max_kmh` (334 a 342 km/h) e `a_max_ms2`
+(13,7 a 14,5 m/s²), definidos sobre o carro de referência (330 km/h). O carro
+da equipe (`car_pace_to_physics`) escala reta, aderência e potência pelo ritmo
+da equipe; `physics_for` multiplica o `v_max_kmh` do piloto pelo mesmo fator de
+reta. Um piloto com 338 km/h numa equipe a −1% chega a 341,4 km/h. Até esta
+correção o `v_max_kmh` do piloto substituía a reta do carro da equipe, e o
+ritmo da equipe valia só em aderência e potência, nunca na reta. O ritmo da
+equipe não mexe em `a_max_ms2`, então ali o valor do piloto vale direto.
 
 Os ganhos foram escolhidos, não medidos, para que nenhum atributo domine. Na
 primeira versão (compostura 0,5 e freada 0,5) a compostura 1,30 valia −10,9% de
@@ -127,15 +160,14 @@ conservador vencia 14 das 18. Resultado em 18 corridas de distância completa
 | Vitórias (de 18) | 5 | 5 | 8 |
 | Paradas por carro | 1,59 | 1,42 | 1,29 |
 
-**Ruído de ritmo por volta.** `consistency_factor` atua no motor 2D desde a
-issue #139: cada carro sorteia, uma vez por volta, um desvio de ritmo com
-`sigma = lap_noise_ms × consistency_factor`, em que `lap_noise_ms` (253,7 ms) e
-`lap_noise_skew` vêm de `model-v1.json`. O sorteio usa um fluxo próprio por
-piloto (`lap-noise:<piloto>`), não ocorre em voltas neutralizadas e não existe
-sem `model_parameters`. A escala é calibrada; multiplicá-la pelo atributo
-fictício é hipótese, declarada em `assumptions` como `lap_pace_noise_2d`
-(`lap-pace-noise-2d-v1`, origem `heuristic`). No painel de decomposição o
-desvio aparece como a fatia "variação".
+**Sem ruído de ritmo por volta.** Da issue #139 até esta versão cada carro
+sorteava, uma vez por volta, um desvio de ritmo com o resíduo calibrado de
+`model-v1.json` (`lap_noise_ms`, 253,7 ms), primeiro escalado pelo
+`consistency_factor` e depois igual para todos (`lap_pace_noise_2d`). Ele foi
+removido do motor 2D, junto com a fatia "variação" do painel: somava só 1 a
+3 s numa corrida inteira, de média zero. `lap_noise_ms` continua no artefato
+calibrado, mas o motor não o usa. Corridas salvas antes disso ainda trazem a
+fatia `noise`; o painel a soma ao transitório.
 
 **Pneu: sem multiplicador.** A degradação de `model-v1.json` não foi escalada.
 Em distância completa o pneu já pesa 2,4% a 2,6% do tempo de volta no fim do
@@ -176,15 +208,16 @@ uma parada por corrida. No 2D o fator entra pelo desgaste acumulado do carro
 (`management_factor` em `usage_2d`), que é o que a estratégia de parada lê.
 
 **Perfis nomeados.** 24 pilotos do grid de 2024 em
-`configs/drivers/perfis-ficticios.json`, com arquétipo, alguns valores fixados
-e uma frase de caracterização. Para mudar um piloto, edite o JSON: valores fora
-da faixa do arquétipo são rejeitados.
+`configs/drivers/perfis-ficticios.json` (`fictional-driver-presets-v2`, sem
+arquétipo), com alguns valores fixados e uma frase de caracterização; os campos
+que o perfil não fixa mantêm o valor sorteado. Para mudar um piloto, edite o
+JSON: valores fora da faixa de sorteio são rejeitados.
 
 O `POST /catalog/grid` em modo `random` sorteia pilotos de toda a história
 (desde 1950); os perfis nomeados entram num grid `manual` com os pares de 2024
 ou no modo `race`, que reproduz a largada de uma corrida histórica
 (`race_id`, por exemplo uma etapa de 2024). Pilotos sem perfil nomeado recebem
-atributos sorteados do arquétipo. A resposta do grid traz, para quem tem campo
+atributos sorteados na faixa única. A resposta do grid traz, para quem tem campo
 de origem `preset`, a caracterização do perfil, e no topo o aviso de que os
 perfis são fictícios; a tela "Pilotos e grid" do Arcade mostra ambos.
 
@@ -195,7 +228,7 @@ Quando um carro alcança o da frente durante a volta:
 ```
 proximidade = 1 − intervalo_no_inicio_da_volta / 1500 ms        (0 a 1)
 P = (vantagem_ms / 1400 ms) × proximidade × aggression_atacante
-    × consistency_factor_atacante^(−0,25)
+    × consistency_factor_atacante^(−0,25)   (atributo removido na v4)
 R = dificuldade_do_circuito × composure_defensor × 33/7
 p(passar) = P / (P + R) × fator_de_ultrapassagem (amarela, relargada)
 ```
@@ -232,6 +265,10 @@ mecânico (risco calibrado do colega × confiabilidade da equipe).
 Um incidente durante uma neutralização só a substitui se pedir resposta mais
 grave, ou estende a atual.
 
+A tabela acima é o controle de prova; no motor 2D o efeito em pista é o da
+§5.1, e não o fator de tempo de volta ou a perda fixa. Toque ou impacto sem
+abandono **não** é incidente: não gera bandeira nem safety car.
+
 **Instante do abandono no motor 2D** (`retirement-point-v1`,
 [ADR 0017](adr/0017-abandono-no-ponto-da-ocorrencia.md)): o sorteio da volta `n`
 de abandono mecânico ou batida na chuva agenda a falha na volta `n + 1`, na
@@ -248,9 +285,69 @@ corridas de 58 voltas): 0,60–0,70 SC+VSC e 0,09–0,10 vermelha por corrida.
 Referência real de 2024: ~0,6 SC/VSC e vermelha em 3 de 18 corridas. A vermelha
 fica abaixo de 1 a cada 6 porque o grupo manteve o teto de 10% das batidas.
 
-**Simplificações:** amarela não é por setor; vermelha não tem período de SC
-antes da relargada; não há bandeira laranja nem desdobramento formal de
-retardatários (a compressão do SC já os traz para perto do pelotão).
+**Simplificações:** fora do 2D a amarela não é por setor; não há bandeira
+laranja.
+
+### 5.1 Neutralizações no motor 2D
+
+Valores `assumed`; o controle de prova decide *se* e *quando*, estes módulos
+decidem como os carros se comportam.
+
+**Zona amarela** (`yellow-zone-assumed-v1`): trecho de 250 m antes a 100 m
+depois do incidente. Dentro dela o carro anda a 70% do ritmo normal, chega já
+reduzido (frenagem de 15 m/s²), não anda mais que quem está a menos de 12 m e
+não comete erro de pilotagem. Fora da zona a corrida segue normal.
+
+**VSC:** sem vácuo e sem erro de pilotagem. A menos de 12 m do carro da frente,
+em qualquer faixa, o de trás anda no máximo a 97% da velocidade dele. Trocas de
+ordem por parada nos boxes continuam possíveis.
+
+**Safety car** (`safety-car-assumed-v4`): é um carro em pista, que não entra na
+classificação.
+
+| Item | Valor |
+|---|---|
+| Fator de tempo de volta: busca do líder / liderando / quem alcança a fila | 4,00 / 2,00 / 1,40 |
+| Distância para passar a guiar o líder | 200 m, só se o líder conseguir frear atrás (15 m/s²) |
+| Intervalo na fila | 0,5 s (mínimo 8 m); fila formada com 45 m |
+| Desdobramento de retardatários | autorizado com a fila formada, a 1,25 × o ritmo de busca |
+
+O ritmo do safety car acompanha as condições da pista (pneu e água do líder),
+então na chuva forte ele fica mais lento. A janela sorteada (3–5 voltas) é o
+mínimo anunciado: formar a fila, desdobrar e voltar aos boxes podem alongar o
+período.
+
+Ao voltar aos boxes, o safety car usa a mesma faixa dos pilotos que vão parar.
+Nos últimos 400 m antes da entrada (`approach_distance_m`), ele encosta no
+lado dos boxes, na mesma fração da largura útil (`pit_side_lateral_m`), e na
+saída segue desse lado por 120 m (`exit_merge_distance_m`) antes de voltar ao
+eixo. A velocidade lateral segue a regra dos carros. A série `safety_car_2d`
+ganhou um quarto campo, o lateral em metros, e o frontend desenha por ele. Antes,
+o safety car ficava no eixo e saltava para o caminho dos boxes. A faixa só
+afeta o desenho, porque o safety car não entra na exclusão de corpos. Corridas
+salvas sem esse campo continuam sendo desenhadas no eixo.
+
+**Bandeira vermelha** (`red-flag-assumed-v4`): os carros vêm devagar
+(fator 1,60) e param em fila no pit lane; suspensão de 60 s com troca de pneus
+livre; retardatários dão uma volta e recuperam no máximo uma; saem na mesma
+ordem para uma volta de formação atrás do safety car; param no grid e fazem
+largada parada. Nada é teleportado. A suspensão real costuma ser bem maior.
+
+**Quebra sob SC/VSC** (`neutralized-mechanical-assumed-v1`): só 25% das quebras
+sorteadas em ritmo pleno se confirmam enquanto o pelotão está neutralizado.
+
+### 5.2 Incidentes ajustáveis na configuração da corrida
+
+- **Chances:** multiplicadores de 0 a 10 (1 mantém o risco do motor) para
+  batida entre carros, rodada na chuva e quebra mecânica.
+- **Escala de quebra** (`assumed-mechanical-scale-v1`): o risco calibrado no
+  histórico é multiplicado por 0,5, porque o período usado tem mais abandonos
+  que a F1 atual. Cerca de uma quebra por corrida com 20 carros.
+- **Pós-acidente:** percentuais de vermelha, SC, VSC e amarela, somando 100.
+- **Pós-quebra:** os mesmos, mais "sem bandeira", somando 100.
+
+As escolhas do usuário entram na versão dos parâmetros
+(`+user-crash-response`, `+user-mechanical-response`) e não são calibração.
 
 ## 6. Paradas
 
@@ -324,7 +421,7 @@ em `PitLaneParameters`:
 
 - `approach_distance_m = 400`: distância antes da entrada em que o carro passa a
   buscar o lado dos boxes. A velocidade lateral vem de
-  `speed-proportional-lane-change-assumed-v1` (§6.3).
+  `speed-proportional-lane-change-assumed-v2` (§6.3).
 - `approach_lateral_fraction = 1.0`: o carro encosta na borda útil do lado dos
   boxes (`usable_m`), em vez de parar em 75% dela.
 
@@ -353,8 +450,10 @@ antes da v3 não trazem o campo, e o frontend usa 0.75 para elas.
 Valores escolhidos, não medidos (`assumed`), declarados em `assumptions`
 (`motor-2d-v9`). Mudam a reprodução por semente.
 
-- **Velocidade lateral** (`speed-proportional-lane-change-assumed-v1`):
-  10% da velocidade do carro, entre 0,5 e 6 m/s.
+- **Velocidade lateral** (`speed-proportional-lane-change-assumed-v2`):
+  10% da velocidade do carro, entre 0,5 e 6 m/s. Fora de uma
+  ultrapassagem, a volta à linha é limitada a 1,5 m/s. O lado do ataque é
+  escolhido no início da manobra e mantido até o fim.
 - **Largada** (`driver-lines-assumed-v1`): cada carro segue reto na faixa do
   grid até um ponto entre 150 e 350 m depois da linha, próprio do piloto.
 - **Linha do piloto:** em pista livre, o alvo lateral oscila em torno do centro
@@ -363,17 +462,100 @@ Valores escolhidos, não medidos (`assumed`), declarados em `assumptions`
   neutralização o pelotão volta ao centro.
 - **Fila nos boxes:** o carro barrado após avançar parte do passo registra a
   velocidade média do passo, e não zero.
-- **Limitação conhecida:** a variação de ritmo nos boxes usa `hash()` do Python,
-  que muda entre processos; a mesma semente pode divergir após reiniciar o
-  backend.
+
+### 6.4 Largada, disputa e erros no motor 2D
+
+Valores escolhidos, não medidos (`assumed`). Mudam a reprodução por semente.
+
+**Largada** (`opening-pack-assumed-v1`): nos primeiros 1500 m a velocidade
+lateral é limitada a 2 m/s e quem segue antecipa a frenagem a 10 m/s².
+
+**Disputa** (`racecraft-assumed-v2`):
+
+- Fora da abertura, a antecipação de frenagem atrás de outro carro usa
+  25 m/s², com folga de 1 m. Um valor menor fazia o seguidor perder tempo em
+  toda curva e o líder escapava sozinho.
+- **Vácuo** (resume também a asa móvel): +5% nas retas, com um carro até 60 m à
+  frente e a menos de 4 m de lado. Não vale sob SC, VSC ou vermelha.
+- Um carro contido por outro nunca fica mais lento que quem o bloqueia.
+- **Tentativa de ultrapassagem**
+  (`passing-opportunity-revalidation-assumed-v2`): começa com 10 m livres na
+  faixa de ataque; é abandonada com o alvo a mais de 60 m, ou longe dele e
+  abaixo de 99% da sua velocidade.
+
+**Erro de pilotagem** (`driver-error-assumed-v2`): é o que permite colisões,
+já que sem erro todo piloto para a tempo.
+
+- Avaliado numa freada disputada: folga de até 12 m, até 4 m de lado e teto
+  120 m adiante abaixo de 75% do atual; nova avaliação só 400 m depois.
+- Chance = 1% (v1: 2,5%) × (agressividade / compostura)² × risco (água × slider de
+  batida).
+- Quem erra fica 3 + 12·u² m/s acima do carro da frente por até 2,5 s. Toque,
+  impacto ou abandono saem do detector de contato.
+- Não há erro nos primeiros 500 m, na zona amarela, sob SC, VSC ou vermelha.
+
+**Ritmo nos boxes:** cada piloto sorteia pela semente um ritmo próprio, que
+leva o cruzeiro no pit lane a cerca de 66–76 km/h na entrada, com queda de até
+10% ao longo do percurso e leve oscilação.
+
+### 6.5 Reação ao clima (`heuristic-weather-reaction-v4`)
+
+A troca por clima acontece quando o pneu atual deixa de ser o melhor para a
+água e a perda com ele, em `min(8, voltas restantes)` voltas, supera a perda de
+box (× fator do SC/VSC × viés do piloto). Se todos fizessem essa conta com a
+mesma água, trocariam juntos: com a água subindo ~9% por volta (chuva fraca em
+COTA), oito carros pararam com 62%. Por isso cada piloto reage num ponto
+diferente, ancorado na agressividade. Seja `posição` onde a agressividade cai
+na faixa de sorteio (0 em 0,60, 1 em 1,50; valores editados fora dela ficam
+nas pontas):
+
+- **Hesitação**, em fração de água: `0,20 × posição + 0,08 × u`, com `u`
+  uniforme em `[0; 1)`. O piloto enxerga a água deslocada por ela (para menos
+  quando a pista molha, para mais quando seca) para escolher a classe de pneu
+  **e** para calcular a perda que paga a parada. O máximo, 0,28, ainda deixa o
+  mais agressivo trocar com a pista saturada.
+- **Atraso de reação**, em voltas, contado depois que a troca passa a
+  compensar: `floor(3 × posição + u)`. O mais cauteloso nunca espera, o mais
+  agressivo espera 3 voltas e os do meio caem entre as duas voltas inteiras
+  mais próximas.
+- **Sem parada dupla:** numa parada adiável (troca por clima ou oportunidade
+  sob SC/VSC, §6.6), se o companheiro de equipe já foi chamado e ainda não
+  saiu do pit lane, o carro espera e a estratégia decide de novo na volta
+  seguinte. Paradas por pneu gasto ou regra obrigatória não esperam.
+
+Histórico: a v1 usava o arquétipo; a v2 sorteava a hesitação com ruído de
+0,30 e a agressividade movendo só ±0,05 (os mais agressivos às vezes trocavam
+primeiro); a v3 ancorou a hesitação na agressividade, mas ela só valia para a
+classe de pneu e o custo, na água real, ainda juntava o pelotão.
+
+Medido com 20 carros:
+
+| Cenário | Antes da hesitação | v4 |
+|---|---|---|
+| Interlagos, chuva forte desde a volta 2 (3–6 sementes): máximo no pit lane ao mesmo tempo | 9,0 | 4,7 |
+| COTA, 40 voltas, chuva fraca desde a volta 3 (4 sementes): trocas por volta, no máximo | — (8 na corrida real) | 5 |
+| COTA: voltas em que as trocas se espalham | — (6 na corrida real) | 7 a 9 |
+| COTA: correlação de postos entre agressividade e volta da troca | ~0 | 0,73 a 0,96 |
+
+Troca grátis (bandeira vermelha) não espera nem hesita. As demais regras de
+parada continuam valendo durante a espera.
+
+### 6.6 Regras de decisão da parada
 
 `HeuristicPitStrategy` decide no início de cada volta:
 
 1. **Regra econômica:** para se o custo de continuar no jogo atual até o fim
    superar o custo de um jogo novo + perda de boxes (× fator do SC/VSC) +
    margem de 1,5 s.
-2. **Oportunista:** sob SC ou VSC, para se restar menos de 25% da vida típica
-   do pneu.
+2. **Oportunista:** sob SC ou VSC, para se restar menos que uma fração da
+   vida típica do pneu. A fração é sorteada por piloto, uniforme em
+   `[0; 0,50]` (média 0,25, o valor único de antes), uma vez por corrida
+   (`heuristic-sc-opportunism-v1`, declarada em `assumptions`). Com 0,25 para
+   todos, um VSC com pneus de idades parecidas levava os 20 carros ao box na
+   mesma volta (COTA, volta 51). A parada é adiável: a regra de não parar os
+   dois carros da equipe juntos (§6.5) vale aqui. Nas idades daquela corrida,
+   a estimativa é de ~15 dos 20 parando, divididos em duas voltas pela regra
+   da equipe; com pneus muito além da vida típica, quase todos ainda param.
 3. **Sem parada nas últimas 3 voltas**, salvo pneu muito além da vida típica.
 4. **Dois compostos** em pista seca: força a parada antes da janela final.
 5. **Variação por piloto** de ±2 voltas, sorteada fora da estratégia.
@@ -478,10 +660,11 @@ Código em `domain/wet_tyres.py` (`ASSUMED_WET_TYRES`,
 - **No 2D** valem a mesma aderência, o mesmo desgaste e a mesma decisão. O
   contato espacial depende da água desde 2026-11-23: a chance de um impacto
   real virar abandono é multiplicada por (1 + água); toque leve continua sem
-  consequência. A batida sozinho na chuva usa a base 0,00045 por volta
-  (`assumed-weather-crash-v2`, antes 0,0008): com a pista saturada dá 1,35
-  abandonos por 1000 voltas de carro, o acréscimo das corridas molhadas de
-  2004–2024 no Trotman (`scripts/analyze_wet_incidents.py`).
+  consequência. A batida sozinho na chuva usa a base 0,00025 por volta
+  (`assumed-weather-crash-v4`): com a pista saturada dá ~0,75 abandono por 1000
+  voltas de carro. É uma escolha para reduzir abandonos, abaixo do acréscimo
+  de ~1,35 das corridas molhadas de 2004–2024 no Trotman
+  (`scripts/analyze_wet_incidents.py`) que a v3 (0,00045) reproduzia.
 - **Temperatura dos pneus (2D, para avaliação):** janela de temperatura do
   asfalto por slick e aquecimento do jogo novo após a parada
   (`domain/tyre_temperature.py`, `assumed-tyre-temperature-v1`; valores e
@@ -576,7 +759,7 @@ protocolo sintético e não transforma o fator em coeficiente calibrado.
 | Quero mudar... | Onde |
 |---|---|
 | Um piloto específico | `configs/drivers/perfis-ficticios.json` |
-| As faixas de um arquétipo | `ASSUMED_ARCHETYPES` em `domain/driver_attributes.py` |
+| As faixas de sorteio dos atributos | `ASSUMED_ATTRIBUTE_RANGES` em `domain/driver_attributes.py` |
 | O efeito da chuva no tempo de volta | `ASSUMED_WEATHER_EFFECT.wet_penalty_pct_max` em `domain/weather.py` |
 | Quanto pesa a gestão de pneus | `DETAILED_TYRE_MANAGEMENT.elasticity` em `domain/attribute_effects.py` |
 | Dificuldade de ultrapassar | `resistance_scale` em `domain/disputes.py`, ou a dificuldade por circuito no `model-v1.json` |
@@ -599,7 +782,12 @@ próprios parâmetros, não números fixos.
   ~51% da amostra sintética (§7.2); mesmo sem penalidade venceria ~46%. A causa
   restante é a ultrapassagem (bloqueio, disputas, `resistance_scale`), a revisar
   na issue #110. Nada disso é calibração histórica.
-- A ultrapassagem é decidida por volta, não em um ponto da pista.
+- Fora do 2D, a ultrapassagem é decidida por volta, não em um ponto da pista.
+- **Líder ainda se destaca no 2D** (medição de 2026-12-03, Interlagos seco,
+  carros idênticos, sem controle de prova): intervalo médio entre P1 e P2 de
+  0,2 s na volta 1, 0,9 s na volta 5 e 4,4 s na volta 10. Com atributos
+  diferentes, ar livre e ritmo próprio ampliam a vantagem.
+- **Sem linha de corrida:** a agressividade não muda o traçado das curvas.
 - **Reabastecimento não é o regulamento atual.** Fica ligado por padrão como
   regra do cenário (ADR 0009): corridas de distância real têm 2–3 paradas
   combinadas, como em 2009. `refuelling_allowed = false` volta à regra 2010+
@@ -633,9 +821,12 @@ próprios parâmetros, não números fixos.
   Zandvoort (curvas inclinadas) e Losail saem ~11-12% lentas e Monza (chicanes
   que 240 pontos não resolvem) ~7% rápida.
 - **Consequência de contato no 2D é assumida.** A versão
-  `spatial-contact-severity-assumed-v2` exige encontro dos corpos projetados e
+  `spatial-contact-severity-assumed-v3` exige encontro dos corpos projetados e
   avalia cada episódio uma vez. Até 2 m/s de aproximação normal relativa há
-  apenas toque; dano e risco de abandono crescem com a gravidade. A margem de
+  apenas toque; o risco de abandono cresce com a gravidade. Desde a
+  `spatial-contact-severity-assumed-v3` o impacto sobrevivido (`impact`, antes
+  `damage`) não deixa dano: até a v2 ele cortava até 15% da velocidade máxima
+  do carro (fatia "dano" do painel). A margem de
   planejamento não causa abandono. Parâmetros, eventos e limitações estão em
   [contato e reprodução espacial](contato-e-reproducao-espacial.md); os limiares
   não foram calibrados contra acidentes reais. Resultados não são invariantes
@@ -655,5 +846,5 @@ próprios parâmetros, não números fixos.
   calibração. Revisão a combinar com a #40.
 - A interface Arcade lê trajetórias no modo 2D, inclusive o caminho dos boxes
   e o serviço parado. Para corridas por volta ou antigas, mantém a interpolação
-  de `history`, com paradas diluídas na volta. Não há carro de segurança
-  físico desenhado.
+  de `history`, com paradas diluídas na volta. O safety car é
+  desenhado quando o resultado traz `safety_car_2d`.

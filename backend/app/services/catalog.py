@@ -123,7 +123,7 @@ def _generate(driver_ids, seed):
 
         try:
             presets = load_driver_presets(DRIVER_PRESETS_JSON)
-            attributes = apply_presets(attributes, presets, source)
+            attributes = apply_presets(attributes, presets)
         except DriverPresetError as error:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -308,7 +308,7 @@ def _add_pairs(pairs, attributes, add, seed):
     if unknown:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"par fora do catalogo: {unknown}",
+            detail=f"par fora do catálogo: {unknown}",
         )
     present = {entry.driver_id for entry in pairs}
     new_entries = []
@@ -370,7 +370,6 @@ def edit_current_grid(*, overrides=None, order=None, add=None, remove=None):
             field: value
             for field, value in (
                 ("pace_offset_pct", item.pace_offset_pct),
-                ("consistency_factor", item.consistency_factor),
                 ("tyre_management_factor", item.tyre_management_factor),
                 ("aggression", item.aggression),
                 ("composure", item.composure),
@@ -405,7 +404,7 @@ def _track_reference(track_id):
     if canonical not in tracks:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"track_id desconhecido no catalogo: {track_id}",
+            detail=f"track_id desconhecido no catálogo: {track_id}",
         )
     return canonical, tracks[canonical]["lap_length_m"]
 
@@ -446,7 +445,7 @@ def _reference_lap(track_id):
     except (OSError, ReferenceLapsError) as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"tabela de voltas de referencia invalida: {error}",
+            detail=f"tabela de voltas de referência inválida: {error}",
         ) from error
     return table.get(track_id)
 
@@ -487,7 +486,7 @@ def _fuel_parameters():
     except (OSError, FuelParametersError) as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"parametros de combustivel invalidos: {error}",
+            detail=f"parâmetros de combustível inválidos: {error}",
         ) from error
 
 
@@ -667,11 +666,7 @@ def _serialize_grid(pairs, attributes, seed) -> dict:
                 "team_id": entry.team_id,
                 "team_name": entry.team_name,
                 "attributes": {
-                    "archetype": attributes[entry.driver_id].archetype,
                     "pace_offset_pct": attributes[entry.driver_id].pace_offset_pct,
-                    "consistency_factor": attributes[
-                        entry.driver_id
-                    ].consistency_factor,
                     "tyre_management_factor": attributes[
                         entry.driver_id
                     ].tyre_management_factor,
@@ -742,15 +737,21 @@ def _deserialize_grid(state: dict):
             sources.setdefault("v_max_kmh", "generated")
             sources.setdefault("a_max_ms2", "generated")
             attribute["sources"] = sources
+        # Grids salvos ate a v3 dos atributos ainda trazem ``archetype`` e
+        # ``consistency_factor`` (valor e origem); ambos foram removidos e sao
+        # ignorados aqui, sem invalidar o grid.
+        sources = {
+            field: origin
+            for field, origin in attribute["sources"].items()
+            if field != "consistency_factor"
+        }
         attributes[row["driver_id"]] = DriverAttributes(
             driver_id=row["driver_id"],
-            archetype=attribute["archetype"],
             pace_offset_pct=attribute["pace_offset_pct"],
-            consistency_factor=attribute["consistency_factor"],
             tyre_management_factor=attribute["tyre_management_factor"],
             aggression=attribute["aggression"],
             composure=attribute["composure"],
-            sources=attribute["sources"],
+            sources=sources,
             v_max_kmh=v_max,
             a_max_ms2=a_max,
         )
@@ -796,7 +797,7 @@ def save_current_race(name=None, race=None):
     ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="corrida invalida: setup deve ser objeto e classification lista",
+            detail="corrida inválida: setup deve ser objeto e classification lista",
         )
     return _persist_saved_race(race, name or _default_race_name(race))
 

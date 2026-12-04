@@ -75,9 +75,18 @@ class SafetyCarQueueTest(unittest.TestCase):
     def test_position_interpolates_across_the_line_and_in_the_pits(self):
         series = [[0.0, 990.0, None], [1000.0, 10.0, None], [2000.0, None, 5.0],
                   [3000.0, None, 25.0], [4000.0, None, None]]
-        self.assertEqual(safety_car_position(series, 500.0, 1000.0), (0.0, None))
-        self.assertEqual(safety_car_position(series, 2500.0, 1000.0), (None, 15.0))
+        self.assertEqual(safety_car_position(series, 500.0, 1000.0), (0.0, None, 0.0))
+        self.assertEqual(
+            safety_car_position(series, 2500.0, 1000.0), (None, 15.0, 0.0)
+        )
         self.assertIsNone(safety_car_position(series, 4500.0, 1000.0))
+
+    def test_position_interpolates_the_lateral(self):
+        series = [[0.0, 100.0, None, 0.0], [1000.0, 200.0, None, -4.0]]
+        ring, pit, lateral = safety_car_position(series, 250.0, 1000.0)
+        self.assertAlmostEqual(ring, 125.0)
+        self.assertIsNone(pit)
+        self.assertAlmostEqual(lateral, -1.0)
 
     def test_status_follows_the_instant_of_the_change(self):
         feed = RaceControlFeed(
@@ -92,6 +101,75 @@ class SafetyCarQueueTest(unittest.TestCase):
         self.assertIsNone(feed.status_at(1, 4000))
         self.assertEqual(feed.status_at(1, 5000).status, "SC")
         self.assertTrue(feed.status_at(1, 9000).restart)
+
+
+class SafetyCarPitSideTest(unittest.TestCase):
+    """Entra e sai dos boxes pela faixa dos pilotos, sem salto lateral."""
+
+    @staticmethod
+    def _car(**overrides):
+        values = dict(
+            exit_ring_m=500.0,
+            entry_ring_m=300.0,
+            pit_length_m=100.0,
+            pit_service_m=40.0,
+            pit_speed_ms=20.0,
+            pit_lateral_m=-4.0,
+            pit_approach_m=200.0,
+            pit_exit_merge_m=120.0,
+            lateral_speed_ms=lambda speed: 3.0,
+        )
+        values.update(overrides)
+        return SafetyCar(1000.0, lambda distance: 40.0, **values)
+
+    def test_it_moves_to_the_pit_side_before_the_entry(self):
+        safety_car = self._car()
+        safety_car.deploy()
+        safety_car.pit_distance_m = None
+        safety_car.phase = LEADING
+        safety_car.distance_m = 0.0
+        safety_car.call_in()
+        car = CarSpaceState("a", distance_m=-30.0)
+        laterals = {}
+        while safety_car.pit_distance_m is None:
+            safety_car.advance([car], 0.1, 50000.0)
+            laterals[safety_car.distance_m] = safety_car.lateral_m
+        # Longe da entrada, no eixo; nos metros finais, colado no lado dos boxes.
+        self.assertEqual(
+            max(abs(v) for d, v in laterals.items() if d < 300.0 - 200.0), 0.0
+        )
+        self.assertAlmostEqual(safety_car.lateral_m, -4.0)
+        # Rampa gradual: nenhum passo mais largo que a velocidade lateral.
+        values = list(laterals.values())
+        self.assertTrue(
+            all(abs(b - a) <= 0.3 + 1e-9 for a, b in zip(values, values[1:]))
+        )
+
+    def test_it_leaves_the_pits_on_the_pit_side_then_returns_to_the_middle(self):
+        safety_car = self._car()
+        safety_car.deploy()
+        car = CarSpaceState("a", distance_m=100.0)
+        while safety_car.pit_distance_m is not None:
+            safety_car.advance([car], 0.1, 50000.0)
+        self.assertAlmostEqual(safety_car.lateral_m, -4.0, delta=0.3)
+        start = safety_car.distance_m
+        while safety_car.distance_m < start + 100.0:
+            safety_car.advance([car], 0.1, 50000.0)
+        self.assertAlmostEqual(safety_car.lateral_m, -4.0)
+        while safety_car.distance_m < start + 250.0:
+            safety_car.advance([car], 0.1, 50000.0)
+        self.assertEqual(safety_car.lateral_m, 0.0)
+
+    def test_without_lateral_speed_the_lane_changes_at_once(self):
+        safety_car = self._car(lateral_speed_ms=None)
+        safety_car.deploy()
+        car = CarSpaceState("a", distance_m=100.0)
+        while safety_car.pit_distance_m is not None:
+            safety_car.advance([car], 0.1, 50000.0)
+        start = safety_car.distance_m
+        while safety_car.distance_m < start + 150.0:
+            safety_car.advance([car], 0.1, 50000.0)
+        self.assertEqual(safety_car.lateral_m, 0.0)
 
 
 class SafetyCarRaceTest(unittest.TestCase):
@@ -117,7 +195,7 @@ class SafetyCarRaceTest(unittest.TestCase):
         deployed = next(item for item in timeline if item["status"] == SC)
         restart = next(item for item in timeline if item["restart_lap"])
         self.assertEqual(restart["status"], GREEN)
-        on_track = [t for t, ring, _ in race["safety_car_2d"] if ring is not None]
+        on_track = [t for t, ring, *_ in race["safety_car_2d"] if ring is not None]
         self.assertGreaterEqual(on_track[0], deployed["time_ms"])
         self.assertLess(on_track[-1], restart["time_ms"])
 

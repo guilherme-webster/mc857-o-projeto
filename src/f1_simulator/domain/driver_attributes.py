@@ -7,26 +7,25 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Literal
 
-Archetype = Literal["aggressive", "balanced", "conservative"]
 FieldSource = Literal["generated", "preset", "manual"]
 
-PARAMETER_VERSION = "assumed-driver-attributes-v3"
+PARAMETER_VERSION = "assumed-driver-attributes-v4"
 
 _RATIONALE = (
     "Atributos assumidos e nao calibrados. A versao v2 acrescentou agressividade "
-    "e firmeza sob pressao para modular disputas; a v3 da aos tres arquetipos a "
-    "mesma faixa de ritmo. As faixas e os valores sao heuristicos e ficticios, "
-    "nunca medicoes de pessoas reais."
+    "e firmeza sob pressao para modular disputas; a v3 deu a todos a mesma faixa "
+    "de ritmo; a v4 removeu o arquetipo e o fator de consistencia e sorteia cada "
+    "atributo de forma independente numa faixa unica. As faixas e os valores sao "
+    "heuristicos e ficticios, nunca medicoes de pessoas reais."
 )
 
-_ARCHETYPE_RATIONALE = (
-    "Faixas heuristicamente escolhidas para produzir estilos ficticios distintos; "
-    "1.0 e neutro nos fatores multiplicativos."
+_RANGES_RATIONALE = (
+    "Faixas heuristicamente escolhidas, uniao das faixas dos antigos arquetipos "
+    "(v3); 1.0 e neutro nos fatores multiplicativos."
 )
 
 ATTRIBUTE_FIELDS = (
     "pace_offset_pct",
-    "consistency_factor",
     "tyre_management_factor",
     "aggression",
     "composure",
@@ -50,23 +49,23 @@ BASE_CAR_PERFORMANCE_TABLE: tuple[tuple[float, float], ...] = (
 
 
 @dataclass(frozen=True, slots=True)
-class ArchetypeProfile:
-    """Faixas versionadas usadas para sortear um perfil ficticio.
+class AttributeRanges:
+    """Faixas versionadas, ``(min, max)``, de onde cada atributo e sorteado.
 
+    Cada campo e sorteado de forma uniforme e independente dos demais: nao ha
+    perfil (arquetipo) que acople, por exemplo, agressividade alta a pneu pior.
     ``aggression`` multiplica a pressao e o risco de contato do atacante;
-    ``composure`` multiplica a resistencia do defensor. Ambos sao fatores
-    adimensionais estritamente positivos e usam 1.0 como valor neutro.
+    ``composure`` atua na velocidade de curva, nos erros e na chuva. Ambos sao
+    fatores adimensionais estritamente positivos e usam 1.0 como valor neutro.
     """
 
-    name: Archetype
     pace_offset_pct: tuple[float, float]
-    consistency_factor: tuple[float, float]
     tyre_management_factor: tuple[float, float]
     aggression: tuple[float, float]
     composure: tuple[float, float]
     source_kind: Literal["heuristic"] = "heuristic"
     parameter_version: str = PARAMETER_VERSION
-    rationale: str = _ARCHETYPE_RATIONALE
+    rationale: str = _RANGES_RATIONALE
 
     def __post_init__(self) -> None:
         for field in ATTRIBUTE_FIELDS:
@@ -80,12 +79,7 @@ class ArchetypeProfile:
                 raise ValueError(f"{field} range must be finite numbers")
             if low > high:
                 raise ValueError(f"{field} range low must not exceed high")
-        for field in (
-            "consistency_factor",
-            "tyre_management_factor",
-            "aggression",
-            "composure",
-        ):
+        for field in ("tyre_management_factor", "aggression", "composure"):
             low, _ = getattr(self, field)
             if low <= 0:
                 raise ValueError(f"{field} must stay positive")
@@ -109,9 +103,7 @@ class DriverAttributes:
     """
 
     driver_id: str
-    archetype: Archetype
     pace_offset_pct: float
-    consistency_factor: float
     tyre_management_factor: float
     aggression: float
     composure: float
@@ -135,12 +127,7 @@ class DriverAttributes:
                 raise ValueError(f"{field} must be a finite number")
         if any(
             getattr(self, field) <= 0
-            for field in (
-                "consistency_factor",
-                "tyre_management_factor",
-                "aggression",
-                "composure",
-            )
+            for field in ("tyre_management_factor", "aggression", "composure")
         ):
             raise ValueError("factors must be strictly positive")
         for field in ("v_max_kmh", "a_max_ms2"):
@@ -170,51 +157,18 @@ class DriverAttributes:
             raise ValueError("rationale deve ser texto nao vazio")
 
 
-#: Faixa de ritmo unica para os tres arquetipos (v3, issue #139). Ate a v2 o
-#: agressivo sorteava de -0,60 a -0,20, o equilibrado de -0,15 a +0,15 e o
-#: conservador de +0,10 a +0,40: o estilo ja trazia o nivel embutido. Enquanto
-#: o contato punia a agressividade isso se compensava; com os abandonos por
-#: contato corrigidos (issue #174), o agressivo vencia 11 de 18 corridas de
-#: distancia completa e o equilibrado ficava sempre por ultimo (posicao media
-#: 7,7 de 12). Agora o arquetipo define estilo (consistencia, pneu,
-#: agressividade, compostura) e o ritmo e sorteado independentemente dele. A
-#: faixa e a uniao das tres anteriores, de modo que os perfis nomeados de
-#: ``configs/drivers/perfis-ficticios.json`` continuam validos.
-ARCHETYPE_PACE_OFFSET_PCT = (-0.60, 0.40)
-
-ASSUMED_ARCHETYPES: tuple[ArchetypeProfile, ...] = (
-    ArchetypeProfile(
-        name="aggressive",
-        pace_offset_pct=ARCHETYPE_PACE_OFFSET_PCT,
-        consistency_factor=(1.10, 1.40),
-        tyre_management_factor=(1.15, 1.45),
-        aggression=(1.20, 1.50),
-        composure=(0.85, 1.05),
-    ),
-    ArchetypeProfile(
-        name="balanced",
-        pace_offset_pct=ARCHETYPE_PACE_OFFSET_PCT,
-        consistency_factor=(0.90, 1.10),
-        tyre_management_factor=(0.90, 1.10),
-        aggression=(0.90, 1.10),
-        composure=(0.90, 1.10),
-    ),
-    ArchetypeProfile(
-        name="conservative",
-        pace_offset_pct=ARCHETYPE_PACE_OFFSET_PCT,
-        consistency_factor=(0.70, 0.95),
-        tyre_management_factor=(0.65, 0.90),
-        aggression=(0.60, 0.85),
-        composure=(1.05, 1.30),
-    ),
+#: Faixas unicas da v4. Ate a v3 cada arquetipo (agressivo, equilibrado,
+#: conservador) tinha faixas proprias que acoplavam os atributos: o agressivo
+#: freava mais tarde, mas gastava mais pneu e errava mais. Como o rotulo em si
+#: quase nao tinha efeito (so +/-1 volta na parada) e o fator de consistencia
+#: so espalhava o ruido de media zero (cerca de 1-3 s numa corrida inteira),
+#: ambos foram removidos. Cada faixa abaixo e a uniao das tres faixas da v3,
+#: de modo que os perfis nomeados de ``configs/drivers/perfis-ficticios.json``
+#: continuam validos. Sem o acoplamento, o balanceamento muda: um piloto pode
+#: sortear agressividade alta e boa gestao de pneu ao mesmo tempo.
+ASSUMED_ATTRIBUTE_RANGES = AttributeRanges(
+    pace_offset_pct=(-0.60, 0.40),
+    tyre_management_factor=(0.65, 1.45),
+    aggression=(0.60, 1.50),
+    composure=(0.85, 1.30),
 )
-
-
-def archetype_profile(
-    name: Archetype,
-    catalogue: tuple[ArchetypeProfile, ...] = ASSUMED_ARCHETYPES,
-) -> ArchetypeProfile:
-    for profile in catalogue:
-        if profile.name == name:
-            return profile
-    raise ValueError(f"unknown archetype: {name}")

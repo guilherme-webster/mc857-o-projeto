@@ -19,9 +19,9 @@ def adjusted_reference_ms(
 class DetailedTyreManagementHeuristic:
     """Quanto do ``tyre_management_factor`` o motor detalhado aplica.
 
-    As faixas dos arquetipos foram pensadas para o nucleo simples, em que o
-    pneu pesa pouco: o agressivo chega a 1,45x de desgaste e o conservador a
-    0,65x. No motor detalhado o desgaste e calibrado e escalado pela severidade
+    A faixa do atributo foi pensada para o nucleo simples, em que o pneu pesa
+    pouco: vai de 0,65x a 1,45x de desgaste (na v3, o extremo superior era do
+    arquetipo agressivo e o inferior, do conservador). No motor detalhado o desgaste e calibrado e escalado pela severidade
     do circuito (ate 2,5x em Spa), e as paradas custam ~19-24 s; com o fator
     integral, um agressivo fazia 2,4 paradas contra 1,1 do conservador e
     terminava atras dele, anulando a vantagem de ritmo. Uma diferenca de
@@ -44,7 +44,7 @@ class DetailedTyreManagementHeuristic:
     origin: Literal["heuristic"] = "heuristic"
     parameter_version: str = "detailed-tyre-management-v2"
     rationale: str = (
-        "Heuristica: aplica 70% do fator de gestao de pneus do arquetipo, "
+        "Heuristica: aplica 70% do fator de gestao de pneus do piloto, "
         "para que a diferenca de desgaste entre pilotos (0,755x a 1,315x) "
         "seja perceptivel no motor 2D sem anular a vantagem de ritmo."
     )
@@ -82,24 +82,16 @@ def detailed_degradation_factor(
     return 1.0 + heuristic.elasticity * (attributes.tyre_management_factor - 1.0)
 
 
-def consistency_scale(attributes: DriverAttributes | None) -> float:
-    if attributes is None:
-        return 1.0
-    return attributes.consistency_factor
-
-
 def attributes_assumption(attributes: DriverAttributes) -> dict:
     """Exponha valores e proveniencia sem reinterpretar ausencia como zero."""
 
     return {
         "kind": "driver_attributes",
         "driver_id": attributes.driver_id,
-        "archetype": attributes.archetype,
         "source_kind": attributes.source_kind,
         "parameter_version": attributes.parameter_version,
         "rationale": attributes.rationale,
         "pace_offset_pct": attributes.pace_offset_pct,
-        "consistency_factor": attributes.consistency_factor,
         "tyre_management_factor": attributes.tyre_management_factor,
         "aggression": attributes.aggression,
         "composure": attributes.composure,

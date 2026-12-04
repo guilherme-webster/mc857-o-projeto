@@ -14,11 +14,11 @@ from dataclasses import asdict, dataclass
 
 @dataclass(frozen=True, slots=True)
 class DriverErrorParameters:
-    version: str = "driver-error-assumed-v1"
+    version: str = "driver-error-assumed-v2"
     origin: str = "assumed"
     #: Chance por freada disputada, com agressividade e compostura neutras,
     #: pista seca e slider de contato em 1.
-    probability: float = 0.025
+    probability: float = 0.01
     #: Disputa: folga entre os corpos e distancia lateral ao carro da frente.
     trigger_gap_m: float = 12.0
     trigger_lateral_m: float = 4.0

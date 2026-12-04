@@ -7,10 +7,11 @@ decomposicao vem da amostra da trajetoria (por tick) quando a corrida a traz;
 corridas salvas antes disso caem no registro por volta de ``speed_breakdown``:
 
 - ``corner``: quanto a curvatura do ponto atual tira do teto de reta;
-- ``tyre``/``fuel``/``weather``/``noise``/``race_control``: quanto cada condicao
-  tira do que a curva deixou, repartido pelas parcelas que o motor cobrou na
-  volta. ``noise`` e o desvio de ritmo do piloto naquela volta, escalado pelo
-  ``consistency_factor``; corridas antigas nao o trazem e ele vale zero;
+- ``tyre``/``fuel``/``weather``/``race_control``: quanto cada condicao tira do
+  que a curva deixou, repartido pelas parcelas que o motor cobrou na volta.
+  Corridas salvas antes da remocao do ruido de ritmo e do dano de contato
+  ainda trazem as fatias ``noise`` e o dano nos contatos; elas sao ignoradas
+  e o que representavam aparece no transitorio;
 - ``effective``: a velocidade que sobra, o que o carro faz agora.
 
 As fatias sao fracoes de ``v_max`` e somam ~1.0. Fronteira: o modulo so le o
@@ -30,7 +31,7 @@ from dataclasses import dataclass
 
 #: Ordem de empilhamento e rotulos das penalidades, do mais proximo da
 #: velocidade efetiva para o topo da barra.
-PENALTY_FACTORS = ("tyre", "fuel", "weather", "noise", "race_control")
+PENALTY_FACTORS = ("tyre", "fuel", "weather", "race_control")
 
 #: Piso da fatia de clima na reta, como fracao do clima medio da volta. A chuva
 #: concentra a perda nas curvas (``mu``), mas a reta nao e imune (aquaplanagem,
@@ -51,9 +52,8 @@ class SpeedBreakdown:
       quando o carro ainda acelera para o alvo (saindo de curva); negativo
       quando esta acima do alvo (freando ou por inercia);
     - ``corner``: o quanto a curvatura do ponto baixa o teto de reta;
-    - ``penalties``: pneu, combustivel, clima, variacao de ritmo da volta e
-      controle de prova. Negativo e um ganho (pneu macio novo mais rapido que
-      a referencia, ou uma volta acima da media do piloto).
+    - ``penalties``: pneu, combustivel, clima e controle de prova. Negativo e
+      um ganho (pneu macio novo mais rapido que a referencia).
     """
 
     driver_id: str
@@ -82,13 +82,6 @@ class SpeedBreakdownReader:
     def __init__(self, race: Mapping[str, object]) -> None:
         breakdown = race.get("speed_breakdown") or {}
         self._cars = breakdown.get("cars", {}) if isinstance(breakdown, Mapping) else {}
-        self._damage_speed_loss = float((race.get("contact_model") or {}).get("maximum_speed_loss", 0.0))
-        self._damage_events: dict[str, list[tuple[float, float]]] = {}
-        for event in race.get("contact_events_2d") or ():
-            for driver_id, damage in (event.get("damage_by_driver") or {}).items():
-                self._damage_events.setdefault(driver_id, []).append((float(event["time_ms"]), float(damage)))
-        for events in self._damage_events.values():
-            events.sort()
         profiles = race.get("speed_profiles") or {}
         # Teto fisico por ponto, pre-ordenado por distancia para a busca.
         self._ceiling: dict[str, tuple[list[float], list[float]]] = {}
@@ -125,7 +118,7 @@ class SpeedBreakdownReader:
         return float(value) if value is not None else None
 
     def attributes(self, driver_id: str) -> Mapping[str, object] | None:
-        """Atributos do piloto (arquetipo, ritmo, etc.); ``None`` se ausentes."""
+        """Atributos do piloto (ritmo, pneu, etc.); ``None`` se ausentes."""
 
         car = self._cars.get(driver_id)
         if not car:
@@ -253,14 +246,12 @@ class SpeedBreakdownReader:
         # o que falta (ou sobra) para o carro atingir o regime naquele ponto.
         # ``weather_shift`` corrige o regime pela redistribuicao do clima acima.
         target = ceiling_frac * speed_scale - weather_shift
-        events = self._damage_events.get(driver_id, ())
-        damage_index = bisect_right(events, t_ms, key=lambda e: e[0]) - 1
-        damage = events[damage_index][1] if damage_index >= 0 else 0.0
-        damage_loss = target * self._damage_speed_loss * damage
-        penalties["damage"] = damage_loss
-        target -= damage_loss
         effective = max(0.0, speed_kmh / v_max)
-        transient = target - effective
+        # Corridas salvas antes da remocao do ruido de ritmo trazem a fatia
+        # ``noise`` dentro de ``speed_scale``; sem fatia propria, ela vai para o
+        # transitorio para a soma continuar fechando em ~1.0.
+        legacy_noise = ceiling_frac * shares.get("noise", 0.0)
+        transient = target - effective + legacy_noise
         return SpeedBreakdown(
             driver_id=driver_id,
             v_max_kmh=v_max,

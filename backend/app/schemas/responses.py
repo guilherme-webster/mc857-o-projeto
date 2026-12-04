@@ -46,9 +46,7 @@ class BuildGridRequest(BaseModel):
 
 
 class DriverAttributesResponse(BaseModel):
-    archetype: Literal["aggressive", "balanced", "conservative"]
     pace_offset_pct: float
-    consistency_factor: float
     tyre_management_factor: float
     aggression: float
     composure: float
@@ -84,7 +82,6 @@ class BuildGridResponse(BaseModel):
 class AttributeOverride(BaseModel):
     driver_id: str
     pace_offset_pct: float | None = None
-    consistency_factor: float | None = Field(default=None, gt=0)
     tyre_management_factor: float | None = Field(default=None, gt=0)
     aggression: float | None = Field(default=None, gt=0)
     composure: float | None = Field(default=None, gt=0)

@@ -89,7 +89,7 @@ class RedFlagRaceTest(unittest.TestCase):
         formation = self.times["red_flag_formation"]
         lap = self.race["track_space_2d"]["lap_length_m"]
         gaps = []
-        for t_ms, ring, _ in self.race["safety_car_2d"]:
+        for t_ms, ring, *_ in self.race["safety_car_2d"]:
             if ring is None or not formation < t_ms < self.times["red_flag_green"]:
                 continue
             leader = max(point[1] for point in self._order_at(t_ms).values())

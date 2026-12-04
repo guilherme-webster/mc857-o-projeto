@@ -15,9 +15,8 @@ from typing import Any
 
 from f1_simulator.application.generate_attributes import DriverPreset
 from f1_simulator.domain.driver_attributes import (
+    ASSUMED_ATTRIBUTE_RANGES,
     ATTRIBUTE_FIELDS,
-    Archetype,
-    archetype_profile,
 )
 
 
@@ -44,8 +43,8 @@ def load_driver_preset_file(
     nome real, que a caracterizacao e ficticia.
 
     O adaptador rejeita campos desconhecidos para que erros de digitacao nao
-    virem configuracao ignorada. Valores fixados devem pertencer a faixa do
-    arquétipo declarado; edicoes fora dessas faixas continuam possiveis pelo
+    virem configuracao ignorada. Valores fixados devem pertencer a faixa unica
+    de sorteio (``ASSUMED_ATTRIBUTE_RANGES``); edicoes fora dessas faixas continuam possiveis pelo
     override manual, cuja origem e explicitamente diferente.
 
     Raises:
@@ -102,7 +101,6 @@ def load_driver_preset_file(
             {
                 "driver_id",
                 "driver_name",
-                "archetype",
                 "characterization",
                 "attributes",
             },
@@ -114,18 +112,16 @@ def load_driver_preset_file(
         driver_name = _nonempty_text(
             driver["driver_name"], f"{location}.driver_name"
         )
-        archetype = _archetype(driver["archetype"], f"{location}.archetype")
         characterization = _nonempty_text(
             driver["characterization"], f"{location}.characterization"
         )
         values = _attribute_values(
-            driver["attributes"], archetype, f"{location}.attributes"
+            driver["attributes"], f"{location}.attributes"
         )
         try:
             result[driver_id] = DriverPreset(
                 driver_id=driver_id,
                 driver_name=driver_name,
-                archetype=archetype,
                 values=values,
                 characterization=characterization,
                 source_kind="heuristic",
@@ -170,17 +166,8 @@ def _canonical_driver_id(value: Any, location: str) -> str:
     return driver_id
 
 
-def _archetype(value: Any, location: str) -> Archetype:
-    if value not in ("aggressive", "balanced", "conservative"):
-        raise DriverPresetError(
-            f"{location} deve ser 'aggressive', 'balanced' ou 'conservative'"
-        )
-    return value
-
-
 def _attribute_values(
     value: Any,
-    archetype: Archetype,
     location: str,
 ) -> dict[str, float]:
     attributes = _mapping(value, location)
@@ -190,17 +177,16 @@ def _attribute_values(
     if unknown:
         raise DriverPresetError(f"{location} tem atributos desconhecidos: {unknown}")
 
-    profile = archetype_profile(archetype)
     result: dict[str, float] = {}
     for field, raw_value in attributes.items():
         if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
             raise DriverPresetError(f"{location}.{field} deve ser numero")
         value_as_float = float(raw_value)
-        low, high = getattr(profile, field)
+        low, high = getattr(ASSUMED_ATTRIBUTE_RANGES, field)
         if not low <= value_as_float <= high:
             raise DriverPresetError(
                 f"{location}.{field}={value_as_float} fora da faixa "
-                f"[{low}, {high}] do arquétipo {archetype}"
+                f"[{low}, {high}] de sorteio"
             )
         result[field] = value_as_float
     return result

@@ -14,6 +14,13 @@ carros com volta a menos sao autorizados a se desdobrar) -> ``returning``
 (segue ate a entrada dos boxes) -> ``in_pits`` (lider mantem o ritmo ate a
 linha) -> ``off``, quando cada carro segura a posicao ate cruzar a linha.
 
+Faixa lateral: como os pilotos que vao parar, o safety car que volta aos boxes
+encosta no lado da entrada nos ``pit_approach_m`` metros finais, e ao sair dos
+boxes segue desse lado por ``pit_exit_merge_m`` metros antes de voltar ao
+centro. A velocidade lateral vem de ``lateral_speed_ms`` (a mesma regra dos
+carros). Essa faixa so serve para o desenho: o safety car nao entra na
+exclusao de corpos, entao ``lateral_m`` nao muda nenhuma corrida.
+
 Todos os numeros sao hipoteses assumidas, nao calibradas.
 """
 
@@ -86,6 +93,10 @@ class SafetyCar:
         pit_length_m: float = 0.0,
         pit_service_m: float = 0.0,
         pit_speed_ms: float = 80.0 / 3.6,
+        pit_lateral_m: float = 0.0,
+        pit_approach_m: float = 0.0,
+        pit_exit_merge_m: float = 0.0,
+        lateral_speed_ms: Callable[[float], float] | None = None,
         parameters: SafetyCarParameters = ASSUMED_SAFETY_CAR,
     ) -> None:
         self.lap_length_m = lap_length_m
@@ -96,6 +107,16 @@ class SafetyCar:
         self._pit_length_m = pit_length_m
         self._pit_service_m = pit_service_m
         self._pit_speed_ms = pit_speed_ms
+        #: Lateral (m, com sinal) em que os carros entram e saem dos boxes: o
+        #: mesmo ``entry_side * usable * approach_lateral_fraction`` do motor.
+        self._pit_lateral_m = pit_lateral_m
+        self._pit_approach_m = pit_approach_m
+        self._pit_exit_merge_m = pit_exit_merge_m
+        self._lateral_speed_ms = lateral_speed_ms
+        #: Deslocamento lateral atual (m) a partir do eixo da pista.
+        self.lateral_m = 0.0
+        #: Distancia acumulada ate onde segue do lado dos boxes apos sair deles.
+        self._merge_until_m: float | None = None
         #: Posicao no percurso dos boxes (m), ou ``None`` fora deles. Corre a
         #: parte da fase: o verde nao espera o carro estacionar.
         self.pit_distance_m: float | None = None
@@ -139,6 +160,8 @@ class SafetyCar:
         if self.phase != RETURNING:
             self.distance_m = self._exit_ring_m
             self.speed_ms = 0.0
+            self.lateral_m = 0.0
+            self._merge_until_m = None
             self.phase = COLLECTING
             if self._pit_length_m > 0:
                 # Parte do ponto de servico, o mesmo em que os carros param.
@@ -195,6 +218,8 @@ class SafetyCar:
 
         self.pit_distance_m = None
         self.speed_limit_ms = None
+        self.lateral_m = 0.0
+        self._merge_until_m = None
         self.phase = OFF
         self._unlapping.clear()
         self._hold_until.clear()
@@ -245,11 +270,50 @@ class SafetyCar:
             if self.pit_distance_m >= self._pit_length_m:
                 self.pit_distance_m = None
                 self.distance_m = self._exit_ring_m
+                # Volta a pista pelo lado dos boxes, como os pilotos.
+                self.lateral_m = self._pit_lateral_m
+                self._merge_until_m = self.distance_m + self._pit_exit_merge_m
         elif self.pit_distance_m >= self._pit_service_m:
             self.pit_distance_m = None
 
     def advance(self, cars, dt_s: float, race_distance_m: float) -> None:
         """Mova o safety car um passo e atualize fila e desdobramento."""
+
+        self._advance_along(cars, dt_s, race_distance_m)
+        self._advance_lateral(dt_s)
+
+    def _target_lateral_m(self) -> float:
+        """Faixa desejada: lado dos boxes na chegada e na saida, senao o eixo."""
+
+        if not self.on_track:
+            return self.lateral_m
+        if self.phase == RETURNING:
+            to_entry = (
+                self._entry_ring_m - self.distance_m % self.lap_length_m
+            ) % self.lap_length_m
+            if to_entry <= self._pit_approach_m:
+                return self._pit_lateral_m
+        if self._merge_until_m is not None:
+            if self.distance_m < self._merge_until_m:
+                return self._pit_lateral_m
+            self._merge_until_m = None
+        return 0.0
+
+    def _advance_lateral(self, dt_s: float) -> None:
+        """Leve ``lateral_m`` ao alvo com a velocidade lateral dos carros."""
+
+        target = self._target_lateral_m()
+        if self._lateral_speed_ms is None:
+            # Sem regra de velocidade lateral (testes, motores sem pit lane),
+            # a faixa muda de uma vez.
+            self.lateral_m = target
+            return
+        delta = target - self.lateral_m
+        step = self._lateral_speed_ms(self.speed_ms) * dt_s
+        self.lateral_m += max(-step, min(step, delta))
+
+    def _advance_along(self, cars, dt_s: float, race_distance_m: float) -> None:
+        """Movimento ao longo da pista, fases, fila e desdobramento."""
 
         if self.pit_distance_m is not None:
             leaving = self._leaving_pits

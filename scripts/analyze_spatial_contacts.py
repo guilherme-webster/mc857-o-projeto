@@ -155,10 +155,10 @@ def run_case(circuit, seed, grid, laps, dt, persistence_s, braking_ms2):
         did = f"driver:{i + 1:02d}"
         # Ordem invertida do ritmo cria oportunidades reproduzíveis de disputa.
         attrs = DriverAttributes(
-            driver_id=did, archetype="balanced",
+            driver_id=did,
             sources={key: "generated" for key in ATTRIBUTE_FIELDS},
             pace_offset_pct=1.0 - 2.0 * i / max(1, grid - 1),
-            consistency_factor=1.0, tyre_management_factor=1.0,
+            tyre_management_factor=1.0,
             aggression=1.0, composure=1.0,
         )
         entrants.append(dict(driver_id=did, name=did, grid_position=i + 1,
@@ -186,7 +186,7 @@ def run_case(circuit, seed, grid, laps, dt, persistence_s, braking_ms2):
     return dict(circuit=circuit, seed=seed, grid=grid, laps=laps, dt_s=dt,
                 contact_events=len(events) if "contact_events_2d" in result else None,
                 touches=sum(e["kind"] == "touch" for e in events),
-                damaging_contacts=sum(e["kind"] == "damage" for e in events),
+                damaging_contacts=sum(e["kind"] == "impact" for e in events),
                 max_closing_speed_ms=max((e["closing_speed_ms"] for e in events), default=0.0),
                 contact_retirements=len(retired), contact_retired_drivers=retired,
                 runtime_s=round(elapsed, 3), **captured["metrics"])

@@ -3,7 +3,7 @@ from __future__ import annotations
 import urllib.error
 from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
-from math import atan2, cos, pi, sin
+from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
 from typing import Protocol
@@ -15,7 +15,13 @@ from frontend.arcade.button_text import fit_button_text
 from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
 from frontend.arcade.configuration_state import PlannedRace
 from frontend.arcade.drawing import draw_rounded_panel
-from frontend.arcade.menu_decor import fill_convex
+from frontend.arcade.menu_decor import (
+    draw_backdrop,
+    draw_icon,
+    draw_sharp_image,
+    fill_convex,
+    rounded_points,
+)
 from frontend.arcade.race_control_feed import (
     RaceControlFeed,
     safety_car_position,
@@ -23,7 +29,9 @@ from frontend.arcade.race_control_feed import (
 from frontend.arcade.race_launcher import LaunchOutcome
 from frontend.arcade.race_playback import RacePlayback, track_condition_label
 from frontend.arcade.theme import (
-    BACKGROUND_COLOR,
+    ACCENT_COLOR,
+    MENU_BACKGROUND_COLOR,
+    PANEL_BORDER_COLOR,
     PRIMARY_TEXT_COLOR,
     TRACK_EDGE_COLOR,
 )
@@ -114,6 +122,20 @@ def _car_half_size_px(length_m: float, width_m: float, pixels_per_m: float) -> t
     width_px = width_m * pixels_per_m
     scale = max(1.0, 1.0 / max(width_px, 1e-9))
     return length_px * scale / 2.0, width_px * scale / 2.0
+# Vaga de box desenhada: o motor poe todo carro em servico no mesmo ponto da
+# faixa, entao so a tela os separa (faixa de passagem livre, uma vaga por equipe).
+_PIT_BAY_REACH_M = 25.0
+_PIT_BAY_PASSING_KMH = 60.0
+
+
+def _pit_bay_weight(pit_distance_m: float, service_m: float, speed_kmh: float) -> float:
+    """0 na faixa de passagem, 1 parado no ponto de servico (transicao continua)."""
+
+    near = max(0.0, 1.0 - abs(pit_distance_m - service_m) / _PIT_BAY_REACH_M)
+    slow = max(0.0, 1.0 - speed_kmh / _PIT_BAY_PASSING_KMH)
+    return min(1.0, 2.0 * near) * slow
+
+
 # Linha de chegada/largada: onde a contagem de voltas recomeca (distancia zero).
 _START_LINE_COLOR = (240, 240, 240)
 _START_LINE_WIDTH = 3.0
@@ -165,7 +187,36 @@ _STATUS_STYLE = {
 }
 _RESTART_STYLE = ((40, 170, 90), PRIMARY_TEXT_COLOR)
 # Largura minima da faixa de bandeira (px de design); acima disso ela segue o texto.
-_STATUS_BAND_MIN_W = 160
+_STATUS_BAND_MIN_W = 150
+# Cabeçalho igual ao das telas de menu (logo à esquerda), em versão baixa para
+# sobrar altura para a corrida. A bandeira fica dentro dele, à direita, e por
+# isso nunca cobre o título nem as informações da pista.
+_HEADER_BOTTOM = 664
+_HEADER_BG = (12, 17, 24)
+_LOGO_PATH = Path(__file__).with_name("assets") / "f1-logo.png"
+# Quadro das condições da pista, logo abaixo do cabeçalho: (base, altura).
+_INFO_BOTTOM = 628
+_INFO_HEIGHT = 28
+_INFO_RIGHT = 1260
+_CARD_BG = (19, 27, 37)
+# Ícone de cada item do quadro, pela primeira palavra do texto.
+_INFO_ICONS = {
+    "água": "drop",
+    "pista": "thermometer",
+    "umidade": "humidity",
+    "borracha": "tyre",
+}
+# Topo dos avisos e do contador de cálculo, abaixo do quadro de informações.
+_NOTICE_TOP = 616
+_NOTICE_LINE = 15
+# Classificação: linha dos títulos, primeira posição e altura da linha.
+_STANDINGS_HEADER_Y = 645
+_STANDINGS_TOP = 627
+_STANDINGS_LINE = 16
+_ROW_FONT_PT = 9.5
+# Mensagens da corrida: base da primeira linha e altura de cada uma.
+_FEED_BOTTOM = 60
+_FEED_LINE = 15
 _TRACK_TINT = {
     "YELLOW": (235, 190, 40),
     "VSC": (235, 150, 40),
@@ -177,7 +228,7 @@ _FEED_LINES = 6
 # Classificacao: ate 20 posicoes de uma vez, e a lista para acima do feed de
 # mensagens (texto de 52 px a 52 + 18*(N-1), com folga para a dica de rolagem).
 _STANDINGS_MAX_VISIBLE = 20
-_STANDINGS_BOTTOM = 52 + 18 * (_FEED_LINES - 1) + 14 + 30
+_STANDINGS_BOTTOM = 165
 # Trilho da rolagem da classificacao: x inicial e largura, em unidades de design.
 _STANDINGS_RAIL_X = 6
 _STANDINGS_RAIL_W = 6
@@ -209,28 +260,28 @@ _LIFT_COAST_COLOR = (90, 200, 250)
 # ~19 px antes do inicio da area da pista (meia faixa de _TRACK_LANE_MAX_PX),
 # entao o numero termina ~11 px antes desse limite, sem encostar nos carros.
 # Com combustivel, a coluna fica logo a direita de "L&C", sem se sobrepor.
-_SPEED_X_FUEL = 530
-_SPEED_X_PLAIN = 460
+_SPEED_X_FUEL = 423
+_SPEED_X_PLAIN = 368
 # Cada coluna e um texto proprio porque a fonte "monospace" nem sempre e
 # monoespacada e alinhar com espacos deixava as colunas tortas.
 _STANDING_COLUMNS = {
-    "position": ("P", 22, "right"),
-    "name": ("PILOTO", 32, "left"),
-    "time": ("INTERVALO", 262, "right"),
-    "tyre": ("PN", 280, "center"),
-    "lap": ("VOL", 318, "right"),
-    "stops": ("PAR", 350, "right"),
-    "delta": ("+/-", 392, "right"),
-    "fuel": ("COMB (kg)", 472, "right"),
-    "saving": ("", 478, "left"),
+    "position": ("P", 17, "right"),
+    "name": ("PILOTO", 25, "left"),
+    "time": ("INTERVALO", 209, "right"),
+    "tyre": ("PN", 223, "center"),
+    "lap": ("VOL", 257, "right"),
+    "stops": ("PAR", 286, "right"),
+    "delta": ("+/-", 313, "right"),
+    "fuel": ("COMB (kg)", 378, "right"),
+    "saving": ("", 382, "left"),
     "speed": ("KM/H", _SPEED_X_FUEL, "right"),
 }
 # Colunas que so existem quando a corrida traz o modelo de massa.
 _FUEL_COLUMNS = ("fuel", "saving")
 # Medidor de combustivel a esquerda dos kg: (x a partir da margem, largura,
 # altura) em px. A barra cheia e ``max_fuel_kg``, o teto regulamentar.
-_FUEL_GAUGE = (400, 28, 7)
-_TYRE_RADIUS = 8
+_FUEL_GAUGE = (320, 22, 5)
+_TYRE_RADIUS = 6
 # Folga minima entre o nome e o intervalo, e o tamanho minimo (pt) ao reduzir
 # textos da classificacao para caber nessa folga.
 _ROW_TEXT_GAP = 8
@@ -238,8 +289,8 @@ _ROW_MIN_FONT_PT = 7
 # Largura reservada a esquerda para a classificacao; a pista e desenhada so no
 # espaco restante, para que tabela e tracado nao se sobreponham. As colunas de
 # combustivel alargam a tabela apenas nas corridas que as tem.
-STANDINGS_WIDTH = 510
-FUEL_STANDINGS_WIDTH = 580
+STANDINGS_WIDTH = 405
+FUEL_STANDINGS_WIDTH = 465
 
 _ROW_HOVER = (46, 62, 80)
 # Linha realcada do carro selecionado para o grafico de decomposicao.
@@ -253,8 +304,6 @@ _BREAKDOWN_FACTOR_COLORS = {
     "fuel": (170, 180, 195),
     "weather": (90, 200, 250),
     "race_control": (240, 150, 40),
-    "noise": (200, 130, 220),
-    "damage": (225, 105, 85),
 }
 _BREAKDOWN_LABELS = {
     "effective": "velocidade",
@@ -264,17 +313,33 @@ _BREAKDOWN_LABELS = {
     "fuel": "combustível",
     "weather": "clima",
     "race_control": "controle",
-    "noise": "variação",
-    "damage": "dano",
 }
 # Painel flutuante da decomposicao: um por piloto, arrastavel e fechavel.
-_PANEL_W = 300.0
-_PANEL_H = 360.0
-_PANEL_TITLE_H = 20.0  # faixa de titulo (arrastar aqui)
-_PANEL_CLOSE = 16.0  # lado do botao de fechar
+_PANEL_W = 208.0
+# Altura justa para o conteudo mais longo: titulo, duas barras, tres linhas
+# de legenda (seis fatores em duas colunas), quatro atributos do piloto e seis
+# linhas do estado do carro. Ao acrescentar ou remover linhas, ajuste aqui (10.5
+# unidades por linha de legenda, 11 por linha de contexto), senao sobra ou
+# falta espaco no rodape do painel.
+_PANEL_H = 218.0
+_PANEL_TITLE_H = 15.0  # faixa de titulo (arrastar aqui)
+_PANEL_CLOSE = 11.0  # lado do botao de fechar
 # Tamanho do titulo do painel (pt): padrao e minimo antes de encurtar o nome.
-_BREAKDOWN_TITLE_PT = 11
-_BREAKDOWN_TITLE_MIN_PT = 8
+_BREAKDOWN_TITLE_PT = 8
+_BREAKDOWN_TITLE_MIN_PT = 6
+# Valores comparados entre pilotos no painel: (maior é melhor, casas mostradas).
+# Só os fixos durante a corrida: desgaste, aderência e combustível mudam a cada
+# instante e não são destacados. Ritmo é acréscimo ao tempo de volta e gestão de
+# pneu multiplica o desgaste, então neles o menor é o melhor. Agressividade não
+# é vantagem em si: o verde marca só o maior valor.
+_COMPARED = {
+    "ritmo": (False, 2),
+    "compostura": (True, 2),
+    "agressividade": (True, 2),
+    "gestão de pneu": (False, 2),
+    "velocidade base": (True, 0),
+    "aceleração base": (True, 1),
+}
 _PANEL_BG = (22, 30, 40)
 _PANEL_BORDER = (70, 84, 100)
 _PANEL_CASCADE = 24.0  # deslocamento entre paineis novos
@@ -282,7 +347,7 @@ _PANEL_CASCADE = 24.0  # deslocamento entre paineis novos
 # do fundo da janela para cima. Cada painel novo sobe _PANEL_STEP px.
 _PANEL_RIGHT_GAP = 10.0
 _PANEL_BOTTOM = 20.0
-_PANEL_STEP = 50.0
+_PANEL_STEP = 40.0
 
 
 def _clamp_axis(
@@ -317,22 +382,24 @@ class _BreakdownPanel:
         self.driver_id = driver_id
         self.x = x
         self.y = y
-_SWITCH_BG = (46, 62, 80)
+_SWITCH_BG = (26, 36, 48)
 # Botao desabilitado (modo ao vivo): fundo quase do fundo da tela e texto apagado.
-_DISABLED_BG = (28, 34, 42)
+_DISABLED_BG = (21, 29, 39)
 _DISABLED_TEXT = (90, 98, 108)
-_PRIMARY_BG = (190, 30, 45)
-_PRIMARY_HOVER = (225, 45, 60)
+_PRIMARY_BG = (203, 27, 43)
+_PRIMARY_HOVER = (236, 50, 65)
 # Barra inferior: ordem da esquerda para a direita e largura de cada posicao.
 _BAR_ORDER = ("save", "prev", "next", "end", "results")
-_BAR_WIDTHS = {"save": 170, "prev": 170, "next": 210, "end": 170, "results": 170}
+_BAR_WIDTHS = {"save": 130, "prev": 130, "next": 170, "end": 130, "results": 130}
 # Setas das etapas: so o simbolo, entao ocupam pouco espaco. "Voltar a lista"
 # usa a mesma posicao da proxima etapa, mas com o texto inteiro (largura cheia).
-_ARROW_WIDTH = 44
+_ARROW_WIDTH = 36
 _BAR_GAP = 10
 _BAR_RIGHT_MARGIN = 20
-_BAR_BOTTOM = 20
-_BAR_HEIGHT = 38
+_BAR_BOTTOM = 16
+_BAR_HEIGHT = 32
+_BAR_RADIUS = 8
+_ABORT_WIDTH = 150
 
 
 def _normalize(points):
@@ -520,6 +587,83 @@ def _subdivide_closed(points, values):
     return dense, extra
 
 
+#: Passadas da media [1, 2, 1] sobre cada borda ja sem lacos.
+_EDGE_SMOOTHING_PASSES = 12
+#: Passadas extras, e o alcance em pontos, onde havia laco: arredondam o bico.
+_EDGE_CUSP_PASSES = 80
+_EDGE_CUSP_REACH = 10
+#: Vizinhos do anel denso consultados para detectar um laco da borda.
+_EDGE_LOOP_WINDOW = 60
+
+
+def _edge_polyline(centers, normals, halves, side: float) -> list:
+    """Borda de um lado do anel, sem os bicos das curvas fechadas.
+
+    Onde a curva e mais fechada que a meia largura, o deslocamento pela normal
+    forma um laco: seus pontos ficam mais perto da linha central que a propria
+    meia largura. Eles sao trocados por uma corda entre os vizinhos validos, e
+    a borda e suavizada para tirar o serrilhado do tracado.
+    """
+
+    count = len(centers)
+    edge = [
+        (x + side * nx * half, y + side * ny * half)
+        for (x, y), (nx, ny), half in zip(centers, normals, halves)
+    ]
+    window = min(_EDGE_LOOP_WINDOW, count // 2)
+    valid = []
+    for i, ((x, y), half) in enumerate(zip(edge, halves)):
+        limit = (0.97 * half) ** 2
+        valid.append(
+            all(
+                (x - centers[(i + k) % count][0]) ** 2
+                + (y - centers[(i + k) % count][1]) ** 2
+                >= limit
+                for k in range(-window, window + 1)
+            )
+        )
+    kept = [i for i, ok in enumerate(valid) if ok]
+    for start, end in zip(kept, [*kept[1:], *(i + count for i in kept[:1])]):
+        (x0, y0), (x1, y1) = edge[start], edge[end % count]
+        for i in range(start + 1, end):
+            f = (i - start) / (end - start)
+            edge[i % count] = (x0 + (x1 - x0) * f, y0 + (y1 - y0) * f)
+    for _ in range(_EDGE_SMOOTHING_PASSES):
+        edge = [
+            (
+                (edge[i - 1][0] + 2 * x + edge[(i + 1) % count][0]) / 4,
+                (edge[i - 1][1] + 2 * y + edge[(i + 1) % count][1]) / 4,
+            )
+            for i, (x, y) in enumerate(edge)
+        ]
+    cusps = {
+        (i + k) % count
+        for i, ok in enumerate(valid)
+        if not ok
+        for k in range(-_EDGE_CUSP_REACH, _EDGE_CUSP_REACH + 1)
+    }
+    for _ in range(_EDGE_CUSP_PASSES):
+        for i in cusps:
+            (ax, ay), (x, y), (bx, by) = edge[i - 1], edge[i], edge[(i + 1) % count]
+            edge[i] = ((ax + 2 * x + bx) / 4, (ay + 2 * y + by) / 4)
+    return edge
+
+
+def _closed_stroke(ring, width: float) -> list:
+    """Triangulos de um traco de ``width`` px ao longo de um anel fechado."""
+
+    half = width / 2
+    normals = _unit_normals([*ring, ring[0]])
+    sides = [
+        ((x + nx * half, y + ny * half), (x - nx * half, y - ny * half))
+        for (x, y), (nx, ny) in zip(ring, normals)
+    ]
+    points = []
+    for (a, b), (c, d) in zip(sides, [*sides[1:], sides[0]]):
+        points.extend((a, b, c, b, d, c))
+    return points
+
+
 def _driver_colors(race: Mapping, cars: Sequence) -> dict:
     """Cor de cada piloto, igual ao vivo, no resultado final e na reproducao.
 
@@ -638,7 +782,7 @@ def saved_race_inputs(saved_id: str | None) -> tuple[dict, dict]:
     race = fetch_saved_race(saved_id) if saved_id else fetch_race()
     circuit_id = _race_circuit_id(race)
     if circuit_id is None:
-        raise RuntimeError("a corrida nao tem pista no setup")
+        raise RuntimeError("a corrida não tem pista no setup")
     return fetch_track(circuit_id), race
 
 
@@ -910,19 +1054,25 @@ class TrackView(arcade.View):
             0,
             0,
             PRIMARY_TEXT_COLOR,
-            13,
+            11,
             anchor_x="center",
             anchor_y="center",
         )
 
-        self._title = arcade.Text("", 20, 0, PRIMARY_TEXT_COLOR, 18, bold=True)
+        self._title = arcade.Text(
+            "", 0, 0, PRIMARY_TEXT_COLOR, 15, bold=True, anchor_y="center"
+        )
+        self._info_texts = [
+            arcade.Text("", 0, 0, PRIMARY_TEXT_COLOR, 10, anchor_y="center")
+            for _ in range(len(_INFO_ICONS) + 1)
+        ]
         self._hud = arcade.Text(
-            "", 20, 24, PRIMARY_TEXT_COLOR, 13, font_name="monospace"
+            "", 20, 34, PRIMARY_TEXT_COLOR, 11, font_name="monospace"
         )
         # Contador de progresso do calculo, no canto, enquanto a corrida ainda
         # e computada (playback incremental, Opcao A): "voltas calculadas N/Y".
         self._live_hint = arcade.Text(
-            "", 0, 0, _HEADER_COLOR, 12, anchor_x="right"
+            "", 0, 0, _HEADER_COLOR, 10, anchor_x="right"
         )
         # Rotulo do botao "Abortar" do modo ao vivo.
         self._abort_text = arcade.Text(
@@ -930,7 +1080,7 @@ class TrackView(arcade.View):
             0,
             0,
             PRIMARY_TEXT_COLOR,
-            13,
+            11,
             bold=True,
             anchor_x="center",
             anchor_y="center",
@@ -948,18 +1098,15 @@ class TrackView(arcade.View):
         # corrida em andamento), so depois de ``finish_run``.
         self._results_available = not live and navigator is None
         self._notice_texts = [
-            arcade.Text(notice, 0, 0, _HEADER_COLOR, 10, anchor_x="right")
+            arcade.Text(notice, 0, 0, _HEADER_COLOR, 9, anchor_x="right")
             for notice in notices
         ]
-        self._weather_text = arcade.Text(
-            "", 0, 0, PRIMARY_TEXT_COLOR, 15, bold=True, anchor_x="right"
-        )
         self._help = arcade.Text(
-            "espaco pausa  |  <- -> inverte sentido  |  up/down velocidade  |  -/+ zoom  |  R reinicia",
+            "espaço pausa · ← → sentido · ↑ ↓ velocidade · − + zoom · R reinicia",
             20,
-            6,
+            17,
             (130, 140, 150),
-            10,
+            8.5,
             font_name="monospace",
         )
         # Salvar a corrida exibida: o pedido roda numa thread e o resultado volta
@@ -974,7 +1121,7 @@ class TrackView(arcade.View):
             0,
             0,
             PRIMARY_TEXT_COLOR,
-            13,
+            11,
             anchor_x="center",
             anchor_y="center",
         )
@@ -983,7 +1130,7 @@ class TrackView(arcade.View):
             0,
             0,
             PRIMARY_TEXT_COLOR,
-            13,
+            11,
             anchor_x="center",
             anchor_y="center",
         )
@@ -992,7 +1139,7 @@ class TrackView(arcade.View):
             0,
             0,
             PRIMARY_TEXT_COLOR,
-            13,
+            11,
             anchor_x="center",
             anchor_y="center",
         )
@@ -1001,7 +1148,7 @@ class TrackView(arcade.View):
             0,
             0,
             PRIMARY_TEXT_COLOR,
-            13,
+            11,
             bold=True,
             anchor_x="center",
             anchor_y="center",
@@ -1019,7 +1166,7 @@ class TrackView(arcade.View):
                 0,
                 0,
                 PRIMARY_TEXT_COLOR,
-                13,
+                11,
                 bold=True,
                 anchor_x="center",
                 anchor_y="center",
@@ -1032,32 +1179,32 @@ class TrackView(arcade.View):
         # chamada de desenho por texto derrubava a taxa de quadros.
         self._standings_batch = pyglet.graphics.Batch()
         self._header_texts = {
-            key: arcade.Text(label, 0, 0, _HEADER_COLOR, 9, bold=True, anchor_x=anchor)
+            key: arcade.Text(label, 0, 0, _HEADER_COLOR, 7.5, bold=True, anchor_x=anchor)
             for key, (label, _, anchor) in _STANDING_COLUMNS.items()
         }
         # Textos reutilizaveis do grafico de decomposicao de velocidade. Os
         # mesmos objetos sao reposicionados por painel a cada frame.
         self._breakdown_title = arcade.Text(
-            "", 0, 0, PRIMARY_TEXT_COLOR, 11, bold=True, anchor_y="center"
+            "", 0, 0, PRIMARY_TEXT_COLOR, 9, bold=True, anchor_y="center"
         )
         self._breakdown_close_x = arcade.Text(
-            "×", 0, 0, PRIMARY_TEXT_COLOR, 13, bold=True,
+            "×", 0, 0, PRIMARY_TEXT_COLOR, 9, bold=True,
             anchor_x="center", anchor_y="center",
         )
         # Secao de contexto do painel: atributos do piloto e estado do carro.
         # Cabecalhos das secoes de contexto (PILOTO e CARRO).
         self._breakdown_section_headers = [
             arcade.Text(
-                "", 0, 0, _HEADER_COLOR, 9, bold=True, anchor_y="center"
+                "", 0, 0, PRIMARY_TEXT_COLOR, 6.5, bold=True, anchor_y="center"
             )
             for _ in range(2)
         ]
         # Cada linha e um par (rotulo a esquerda, valor a direita) para alinhar.
         self._breakdown_context = [
             (
-                arcade.Text("", 0, 0, _HEADER_COLOR, 10, anchor_y="center"),
+                arcade.Text("", 0, 0, _HEADER_COLOR, 7, anchor_y="center"),
                 arcade.Text(
-                    "", 0, 0, PRIMARY_TEXT_COLOR, 10,
+                    "", 0, 0, PRIMARY_TEXT_COLOR, 7,
                     anchor_x="right", anchor_y="center",
                 ),
             )
@@ -1066,9 +1213,9 @@ class TrackView(arcade.View):
         # Legenda das fatias: rotulo a esquerda, valor % alinhado a direita.
         self._breakdown_legend = {
             key: (
-                arcade.Text("", 0, 0, PRIMARY_TEXT_COLOR, 10, anchor_y="center"),
+                arcade.Text("", 0, 0, PRIMARY_TEXT_COLOR, 7, anchor_y="center"),
                 arcade.Text(
-                    "", 0, 0, PRIMARY_TEXT_COLOR, 10,
+                    "", 0, 0, PRIMARY_TEXT_COLOR, 7,
                     anchor_x="right", anchor_y="center",
                 ),
             )
@@ -1080,8 +1227,6 @@ class TrackView(arcade.View):
                 "fuel",
                 "weather",
                 "race_control",
-                "noise",
-                "damage",
             )
         }
         self._status_text = arcade.Text(
@@ -1089,19 +1234,19 @@ class TrackView(arcade.View):
             0,
             0,
             PRIMARY_TEXT_COLOR,
-            14,
+            12,
             bold=True,
             anchor_x="center",
             anchor_y="center",
         )
         self._feed_texts = [
-            arcade.Text("", 20, 0, _FEED_COLOR, 11, font_name="monospace")
+            arcade.Text("", 20, 0, _FEED_COLOR, 9.5, font_name="monospace")
             for _ in range(_FEED_LINES)
         ]
 
     def on_show_view(self) -> None:
         super().on_show_view()
-        arcade.set_background_color(BACKGROUND_COLOR)
+        arcade.set_background_color(MENU_BACKGROUND_COLOR)
 
     def _canvas_fit(self) -> CanvasFit:
         """Mapeamento atual entre o canvas de design e a janela.
@@ -1172,14 +1317,24 @@ class TrackView(arcade.View):
     def _bar_rect(self, key: str) -> tuple[int, int, int, int]:
         """(left, bottom, width, height) do botao ``key`` na barra inferior.
 
-        A barra tem cinco posicoes fixas, da esquerda para a direita: salvar,
-        etapa anterior, proxima etapa (ou voltar a lista), fim da etapa e
-        resultados. Um botao oculto deixa a sua posicao vazia, para que os
-        demais nao mudem de lugar ao trocar de etapa.
+        Da esquerda para a direita: salvar, etapa anterior, proxima etapa (ou
+        voltar a lista), fim da etapa e resultados. Em torneio ou navegador, um
+        botao oculto deixa a posicao vazia, para os demais nao mudarem de lugar
+        ao trocar de etapa. Numa corrida avulsa as setas nunca aparecem, entao
+        as posicoes delas sao fechadas e a barra fica sem buraco.
         """
 
         left = DESIGN_WIDTH - _BAR_RIGHT_MARGIN
+        stages = (
+            getattr(self, "_tournament", None) is not None
+            or getattr(self, "_navigator", None) is not None
+        )
         for name in reversed(_BAR_ORDER):
+            if name != key and not stages:
+                if name == "prev" or (
+                    name == "next" and getattr(self, "_list_view", None) is None
+                ):
+                    continue
             width = self._bar_width(name)
             left -= width
             if name == key:
@@ -1204,12 +1359,11 @@ class TrackView(arcade.View):
 
         Fica logo a esquerda de "Salvar corrida", na mesma linha da barra. Assim
         nao invade o feed de mensagens da corrida, que ocupa o canto inferior
-        esquerdo a partir de y=52 (ver ``_draw_race_control``).
+        esquerdo a partir de ``_FEED_BOTTOM`` (ver ``_draw_race_control``).
         """
 
         save_left, bottom, _, _ = self._bar_rect("save")
-        # Mesma largura dos botoes da barra (ver ``_BAR_WIDTHS``).
-        width = _BAR_WIDTHS["save"]
+        width = _ABORT_WIDTH
         return (save_left - _BAR_GAP - width, bottom, width, _BAR_HEIGHT)
 
     def _abort_available(self) -> bool:
@@ -1686,17 +1840,13 @@ class TrackView(arcade.View):
     def _track_band(self) -> tuple[float, float]:
         """(y minimo, y maximo) em px onde a pista pode aparecer.
 
-        A faixa comeca acima da barra de botoes e termina abaixo do cabecalho do
-        clima. Os avisos do topo descem 16 px por linha a partir de ``height - 64``
-        (ver ``on_draw``), entao com varios avisos a faixa encolhe para nao cobri-los.
+        A faixa comeca acima da barra de botoes e termina abaixo do quadro de
+        informacoes. Cada aviso do topo ocupa ``_NOTICE_LINE`` px abaixo dele,
+        entao com avisos a faixa encolhe para nao cobri-los.
         """
 
-        height = DESIGN_HEIGHT
-        top = height - MARGIN
-        notices = len(self._notice_texts)
-        if notices:
-            top = min(top, height - 64 - (notices - 1) * 16 - 8)
-        return float(MARGIN), top
+        top = _NOTICE_TOP - len(self._notice_texts) * _NOTICE_LINE
+        return 60.0, float(top)
 
     def _zoom_center(self) -> tuple[float, float]:
         """Centro da area da pista: o zoom por teclado cresce a partir dele."""
@@ -2331,56 +2481,20 @@ class TrackView(arcade.View):
         asphalt = (26, 28, 32, 255)
         edge = (*track_color[:3], 255)
 
-        # Onde a curva e mais fechada que a meia largura, so a faixa deixa bicos:
-        # discos completam a uniao exata da largura em torno da linha central.
-        tight = []
-        count = len(centers)
-        for i in range(count):
-            (ax, ay), (bx, by), (cx, cy) = (
-                centers[i - 3],
-                centers[i],
-                centers[(i + 3) % count],
-            )
-            ux, uy, vx, vy = bx - ax, by - ay, cx - bx, cy - by
-            turn = abs(atan2(ux * vy - uy * vx, ux * vx + uy * vy))
-            length = ((ux * ux + uy * uy) ** 0.5 + (vx * vx + vy * vy) ** 0.5) / 2
-            if turn * halves[i] * 1.5 > length:
-                tight.append(i)
-        around = [(cos(k * pi / 16), sin(k * pi / 16)) for k in range(33)]
+        left = _edge_polyline(centers, normals, halves, 1.0)
+        right = _edge_polyline(centers, normals, halves, -1.0)
         points: list[tuple[float, float]] = []
-        colors: list[tuple[int, ...]] = []
-
-        def layer(grow: float, color):
-            before = len(points)
-            sides = []
-            for (cx, cy), (nx, ny), half in zip(centers, normals, halves):
-                reach = half + grow
-                sides.append(
-                    (
-                        (cx + nx * reach, cy + ny * reach),
-                        (cx - nx * reach, cy - ny * reach),
-                    )
-                )
-            for (a, b), (c, d) in zip(sides, [*sides[1:], sides[0]]):
-                points.extend((a, b, c, b, d, c))
-            for i in tight:
-                (cx, cy), r = centers[i], halves[i] + grow
-                for (ax, ay), (bx, by) in zip(around, around[1:]):
-                    points.extend(
-                        (
-                            (cx, cy),
-                            (cx + ax * r, cy + ay * r),
-                            (cx + bx * r, cy + by * r),
-                        )
-                    )
-            colors.extend([color] * (len(points) - before))
-
-        # A borda e o que sobra de uma faixa clara sob o asfalto; assim curvas
-        # mais fechadas que a pista nao desenham lacos. As duas camadas vao num
-        # unico buffer porque o ``ShapeElementList`` nao garante a ordem entre
-        # formas diferentes.
-        layer(_TRACK_EDGE_LINE_PX / 2, edge)
-        layer(-_TRACK_EDGE_LINE_PX / 2, asphalt)
+        for i in range(len(centers)):
+            j = (i + 1) % len(centers)
+            a, b, c, d = left[i], right[i], left[j], right[j]
+            points.extend((a, b, c, b, d, c))
+        colors = [asphalt] * len(points)
+        # As bordas vem depois do asfalto, no mesmo buffer porque o
+        # ``ShapeElementList`` nao garante a ordem entre formas diferentes.
+        for side in (left, right):
+            stroke = _closed_stroke(side, _TRACK_EDGE_LINE_PX)
+            points.extend(stroke)
+            colors.extend([edge] * len(stroke))
         shapes = arcade.shape_list.ShapeElementList()
         shapes.append(
             arcade.shape_list.create_triangles_filled_with_colors(points, colors)
@@ -2480,6 +2594,20 @@ class TrackView(arcade.View):
                 # COMECA/TERMINA nesse mesmo lateral do motor (``car_off`` em
                 # ``_build_pit_screen``).
                 x, y, nx, ny = self._pit_pos_at(point.pit_distance_m)
+                if self._pit_service_m is not None:
+                    weight = _pit_bay_weight(
+                        point.pit_distance_m,
+                        self._pit_service_m,
+                        self._speed_kmh[driver_id],
+                    )
+                    if weight > 0.0:
+                        # A vaga fica do lado oposto a pista; ao longo da
+                        # faixa, cada equipe tem a sua.
+                        cx, cy, _, _ = self._space_pos_at(screen, lane_px, dist, 0.0)
+                        side = 1.0 if (x - cx) * nx + (y - cy) * ny >= 0 else -1.0
+                        out = side * weight * 2.6 * half_wid
+                        along = weight * self._pit_bay_slot(driver_id) * 2.4 * half_len
+                        x, y = x + nx * out - ny * along, y + ny * out + nx * along
             else:
                 x, y, nx, ny = self._space_pos_at(
                     screen, lane_px, dist, lateral * lateral_scale
@@ -2498,6 +2626,15 @@ class TrackView(arcade.View):
             fill_convex(corners, color)
             if half_wid >= 1.5:
                 arcade.draw_polygon_outline(corners, (12, 14, 18), 1.0)
+
+    def _pit_bay_slot(self, driver_id: str) -> float:
+        """Posicao da vaga da equipe, centrada no ponto de servico."""
+
+        def team(car) -> str:
+            return car.team_name or car.driver_id
+
+        teams = sorted({team(car) for car in self._playback.cars})
+        return teams.index(team(self._playback.car(driver_id))) - (len(teams) - 1) / 2
 
     def _draw_yellow_zones(self, screen) -> None:
         """Faixa e bordas amarelas no trecho de cada zona vigente no instante.
@@ -2542,7 +2679,7 @@ class TrackView(arcade.View):
         )
         if position is None:
             return
-        distance, pit_distance = position
+        distance, pit_distance, lateral = position
         space = self._space_2d
         half_len, half_wid = _car_half_size_px(
             space.get("car_length_m", 5.0),
@@ -2552,7 +2689,13 @@ class TrackView(arcade.View):
         if pit_distance is not None and self._pit_screen:
             x, y, nx, ny = self._pit_pos_at(pit_distance)
         elif distance is not None:
-            x, y, nx, ny = self._space_pos_at(screen, self._lane_px, distance, 0.0)
+            # Mesma escala lateral dos carros: a faixa dos boxes do motor cai
+            # na ponta do caminho dos boxes desenhado (``car_off``).
+            lane_px = self._lane_px
+            scale = self._lateral_scale(lane_px, self._lane_px_limits()[0])
+            x, y, nx, ny = self._space_pos_at(
+                screen, lane_px, distance, lateral * scale
+            )
         else:
             return
         tx, ty = -ny, nx
@@ -2630,14 +2773,14 @@ class TrackView(arcade.View):
         continuarem nitidos.
         """
 
-        self.clear()
+        # Limpa a janela inteira, inclusive as sobras fora do quadro 16:9.
+        self.clear(color=MENU_BACKGROUND_COLOR)
         self._car_anchors = {}
         width, height = DESIGN_WIDTH, DESIGN_HEIGHT
         screen = self._projected()
 
         with self._canvas_camera().activate():
-            self._title.text = self._circuit
-            self._draw_label(self._title, 20, height - 40)
+            self._draw_header()
 
             status = self._feed.status_at(self._current_lap(), self._elapsed)
             track_color = (
@@ -2680,16 +2823,9 @@ class TrackView(arcade.View):
                 self._draw_cars(screen)
             self._clip_to_track_area(False)
 
-            rain = self._current_rain()
-            label, color = _RAIN_LABEL.get(rain, (rain, PRIMARY_TEXT_COLOR))
-            condition = track_condition_label(
-                self._race, self._current_lap(), self._elapsed
-            )
-            self._weather_text.text = f"{label} · {condition}" if condition else label
-            self._weather_text.color = color
-            self._draw_label(self._weather_text, width - 20, height - 40)
+            self._draw_track_info()
             for i, notice in enumerate(self._notice_texts):
-                self._draw_label(notice, width - 20, height - 64 - i * 16)
+                self._draw_label(notice, width - 20, _NOTICE_TOP - i * _NOTICE_LINE)
 
             if self._paused:
                 state = "PAUSADO"
@@ -2699,8 +2835,8 @@ class TrackView(arcade.View):
                 f"volta {self._current_lap()}/{self._total_laps}   "
                 f"{self._speed:g}x   {state}"
             )
-            self._draw_label(self._hud, 20, 24)
-            self._draw_label(self._help, 20, 6)
+            self._draw_label(self._hud, 20, 34)
+            self._draw_label(self._help, 20, 17)
             self._draw_balloons()
             # No modo ao vivo nao ha classificacao/bandeiras (dependem do
             # resultado completo); a tela mostra so os carros correndo e um
@@ -2713,10 +2849,11 @@ class TrackView(arcade.View):
             # posicao, nome e velocidade ja vem da trajetoria. O aviso de que a
             # corrida ainda e calculada fica no rodape.
             self._draw_standings(height)
+            self._draw_race_control(status, width, height)
+            # Os painéis vêm depois das mensagens para o feed não os atravessar.
             if self._show_breakdown:
                 for panel in self._breakdown_panels:
                     self._draw_breakdown_panel(panel)
-            self._draw_race_control(status, width, height)
             # Abortar vale em toda etapa enquanto a corrida inteira nao terminou
             # (ao vivo ou replay); fica antes do bloco ao vivo, que retorna cedo.
             if self._abort_available():
@@ -2737,9 +2874,12 @@ class TrackView(arcade.View):
                         )
                     else:
                         self._live_hint.text = "Calculando a corrida…"
-                    # Canto superior direito, abaixo do clima: fica longe do feed
-                    # (canto inferior esquerdo) e da faixa de bandeira (centro).
-                    self._draw_label(self._live_hint, width - 20, height - 64)
+                    # Abaixo do quadro de informações e depois dos avisos.
+                    self._draw_label(
+                        self._live_hint,
+                        width - 20,
+                        _NOTICE_TOP - len(self._notice_texts) * _NOTICE_LINE,
+                    )
                 if self._saveable:
                     self._draw_button(
                         self._switch_rect(),
@@ -2786,6 +2926,66 @@ class TrackView(arcade.View):
                 disabled=not self._results_available,
             )
 
+    def _draw_header(self) -> None:
+        """Faixa do topo com o logo e o título, no padrão das telas de menu."""
+
+        height = DESIGN_HEIGHT - _HEADER_BOTTOM
+        arcade.draw_lbwh_rectangle_filled(
+            0, _HEADER_BOTTOM, DESIGN_WIDTH, height, _HEADER_BG
+        )
+        draw_backdrop(_HEADER_BOTTOM)
+        arcade.draw_line(
+            0, _HEADER_BOTTOM, DESIGN_WIDTH, _HEADER_BOTTOM, (*ACCENT_COLOR, 150), 1
+        )
+        middle = _HEADER_BOTTOM + height / 2
+        draw_sharp_image(_LOGO_PATH, 24, middle - 11, 47, 22)
+        arcade.draw_line(
+            86, middle - 14, 86, middle + 14, (*ACCENT_COLOR, 190), 1.5
+        )
+        self._title.text = self._circuit
+        self._draw_label(self._title, 100, middle)
+
+    def _track_info_items(self) -> list[tuple[str, str, tuple]]:
+        """(ícone, texto, cor) de cada condição mostrada no quadro da pista."""
+
+        rain = self._current_rain()
+        label, color = _RAIN_LABEL.get(rain, (rain, PRIMARY_TEXT_COLOR))
+        items = [("sun" if rain == "dry" else "rain", label, color)]
+        condition = track_condition_label(
+            self._race, self._current_lap(), self._elapsed
+        )
+        for part in condition.split(" · ") if condition else ():
+            name = part.split(" ")[0]
+            items.append(
+                (
+                    _INFO_ICONS.get(name, "gauge"),
+                    part[:1].upper() + part[1:],
+                    PRIMARY_TEXT_COLOR,
+                )
+            )
+        return items
+
+    def _draw_track_info(self) -> None:
+        """Quadro das condições da pista, alinhado à direita sob o cabeçalho."""
+
+        items = self._track_info_items()
+        widths = []
+        for text, (_, value, color) in zip(self._info_texts, items):
+            text.text = value
+            text.color = color
+            widths.append(self._label_width(text))
+        # 12 de margem, 20 por ícone e 18 entre um item e o próximo.
+        total = 24 + sum(widths) + 20 * len(widths) + 18 * (len(widths) - 1)
+        left = _INFO_RIGHT - total
+        outline = rounded_points(left, _INFO_BOTTOM, total, _INFO_HEIGHT, 8)
+        fill_convex(outline, _CARD_BG)
+        arcade.draw_polygon_outline(outline, PANEL_BORDER_COLOR, 1)
+        x, middle = left + 12, _INFO_BOTTOM + _INFO_HEIGHT / 2
+        for text, (icon, _, _), width in zip(self._info_texts, items, widths):
+            draw_icon(icon, x + 7, middle, (150, 200, 255))
+            self._draw_label(text, x + 20, middle)
+            x += 20 + width + 18
+
     def _draw_stage_arrows(self) -> None:
         """Setas "<" e ">" nas posicoes da barra; a posicao fica vazia quando oculta.
 
@@ -2811,10 +3011,10 @@ class TrackView(arcade.View):
             color = _PRIMARY_HOVER if hover else _PRIMARY_BG
         else:
             color = _ROW_HOVER if hover else _SWITCH_BG
-        arcade.draw_lbwh_rectangle_filled(left, bottom, width, height, color)
+        fill_convex(rounded_points(left, bottom, width, height, _BAR_RADIUS), color)
         # Ajuste em unidades de design (minimo e tamanho base sao do canvas). O
         # tamanho resultante vai para _draw_label como o tamanho de design do rotulo.
-        fit_button_text(text, width - 16, 13)
+        fit_button_text(text, width - 14, 11)
         original = text.color
         if disabled:
             text.color = _DISABLED_TEXT
@@ -2833,8 +3033,6 @@ class TrackView(arcade.View):
         "fuel",
         "weather",
         "race_control",
-        "noise",
-        "damage",
     )
 
     def _breakdown_fraction(self, breakdown, key: str) -> float:
@@ -2910,15 +3108,15 @@ class TrackView(arcade.View):
         self._draw_label(title, title_x, title_y)
 
         bar_w = _PANEL_W - 16
-        bar_h = 16.0
-        left = panel.x + 8
-        takes_y = panel.y + _PANEL_H - _PANEL_TITLE_H - 8 - bar_h
-        gives_y = takes_y - bar_h - 4
+        bar_h = 10.0
+        left = panel.x + 7
+        takes_y = panel.y + _PANEL_H - _PANEL_TITLE_H - 5 - bar_h
+        gives_y = takes_y - bar_h - 2
         self._draw_breakdown_bar(breakdown, left, takes_y, bar_w, bar_h, positive=True)
         self._draw_breakdown_bar(breakdown, left, gives_y, bar_w, bar_h, positive=False)
 
         col_w = bar_w / 2
-        row_h = 15.0
+        row_h = 10.5
         for i, key in enumerate(self._BREAKDOWN_ORDER):
             fraction = self._breakdown_fraction(breakdown, key)
             label, value = self._breakdown_legend[key]
@@ -2930,18 +3128,18 @@ class TrackView(arcade.View):
             col = i % 2
             rown = i // 2
             x0 = left + col * col_w
-            y = gives_y - 16 - rown * row_h
+            y = gives_y - 11 - rown * row_h
             label.text = _BREAKDOWN_LABELS[key]
             label.color = color
             self._draw_label(label, x0, y)
             value.text = f"{-fraction * 100:+.1f}%"
             value.color = color
-            self._draw_label(value, x0 + col_w - 10, y)
+            self._draw_label(value, x0 + col_w - 8, y)
 
         # Linhas ocupadas pela legenda em duas colunas (a ultima pode ter um so).
         legend_rows = (len(self._BREAKDOWN_ORDER) + 1) // 2
         self._draw_breakdown_context(
-            panel, did, left, gives_y - 16 - legend_rows * row_h, breakdown=breakdown
+            panel, did, left, gives_y - 11 - legend_rows * row_h, breakdown=breakdown
         )
 
     def _fit_breakdown_title(self, title, name: str, avail: float, build) -> None:
@@ -2965,6 +3163,39 @@ class TrackView(arcade.View):
             size -= 1
             title.text = build(name[:size] + "…")
 
+    def _compared_values(self, did: str) -> dict[str, float]:
+        """Valores numéricos do painel que podem ser comparados entre pilotos."""
+
+        values: dict[str, float | None] = {
+            "velocidade base": self._playback.driver_v_max_kmh(did),
+            "aceleração base": self._playback.driver_a_max_ms2(did),
+        }
+        attrs = self._playback.driver_attributes(did)
+        if attrs is not None:
+            values["ritmo"] = attrs.get("pace_offset_pct", 0.0)
+            values["compostura"] = attrs.get("composure", 1.0)
+            values["agressividade"] = attrs.get("aggression", 1.0)
+            values["gestão de pneu"] = attrs.get("tyre_management_factor", 1.0)
+        return {key: value for key, value in values.items() if value is not None}
+
+    def _attribute_extremes(self) -> dict[str, tuple[float, float]]:
+        """(melhor, pior) de cada valor fixo entre todos os pilotos da corrida.
+
+        Arredondado na precisão mostrada, para empates visíveis terem a mesma
+        cor. Valor igual para todos não destaca ninguém.
+        """
+
+        seen: dict[str, list[float]] = {}
+        for car in self._playback.cars:
+            for key, value in self._compared_values(car.driver_id).items():
+                seen.setdefault(key, []).append(round(value, _COMPARED[key][1]))
+        extremes = {}
+        for key, numbers in seen.items():
+            low, high = min(numbers), max(numbers)
+            if low != high:
+                extremes[key] = (high, low) if _COMPARED[key][0] else (low, high)
+        return extremes
+
     def _draw_breakdown_context(
         self, panel, did, bar_w_left, top_y, breakdown=None
     ) -> None:
@@ -2972,7 +3203,7 @@ class TrackView(arcade.View):
 
         left = panel.x + 8
         right = panel.x + _PANEL_W - 8
-        sep_y = top_y - 6
+        sep_y = top_y - 3
         arcade.draw_line(left, sep_y, right, sep_y, _PANEL_BORDER, 1)
 
         v_max = self._playback.driver_v_max_kmh(did)
@@ -2982,13 +3213,27 @@ class TrackView(arcade.View):
         spatial = car.spatial_at(self._elapsed) if car else None
         tyre_state = car.tyre_at(self._elapsed) if car else None
 
+        extremes = self._attribute_extremes()
+
+        def mark(label: str, value: float | None) -> tuple:
+            """Verde no melhor da corrida, vermelho no pior, branco no resto."""
+
+            bounds = extremes.get(label)
+            if bounds is None or value is None:
+                return PRIMARY_TEXT_COLOR
+            shown = round(value, _COMPARED[label][1])
+            if shown == bounds[0]:
+                return _GAINED_COLOR
+            if shown == bounds[1]:
+                return _LOST_COLOR
+            return PRIMARY_TEXT_COLOR
+
+        values = self._compared_values(did)
         pilot_rows = []
         if attrs is not None:
-            pilot_rows.append(("arquétipo", str(attrs.get("archetype", "-"))))
             pilot_rows.append(("ritmo", f"{attrs.get('pace_offset_pct', 0.0):+.2f}%"))
             pilot_rows.append(("compostura", f"{attrs.get('composure', 1.0):.2f}"))
             pilot_rows.append(("agressividade", f"{attrs.get('aggression', 1.0):.2f}"))
-            pilot_rows.append(("consistência", f"{attrs.get('consistency_factor', 1.0):.2f}"))
             pilot_rows.append(("gestão de pneu", f"{attrs.get('tyre_management_factor', 1.0):.2f}"))
         else:
             pilot_rows.append(("atributos de piloto", "indisponíveis"))
@@ -2997,11 +3242,9 @@ class TrackView(arcade.View):
         if v_max is not None:
             car_rows.append(("velocidade base", f"{v_max:.0f} km/h"))
         if a_max is not None:
-            g_force = a_max / 9.80665
-            car_rows.append(("aceleração base", f"{a_max:.1f} m/s² (~{g_force:.2f}G)"))
+            car_rows.append(("aceleração base", f"{a_max:.1f} m/s²"))
         if tyre_state is not None and tyre_state.compound:
-            age_str = f"{tyre_state.age_laps}v" if tyre_state.age_laps is not None else "-"
-            car_rows.append(("pneu atual", f"{tyre_state.compound} ({age_str})"))
+            car_rows.append(("pneu atual", tyre_state.compound))
         if spatial is not None and spatial.tyre_wear_laps is not None:
             car_rows.append(("desgaste do pneu", f"{spatial.tyre_wear_laps:.2f} v eq."))
         if breakdown is not None and breakdown.grip_factor is not None:
@@ -3009,43 +3252,45 @@ class TrackView(arcade.View):
         if spatial is not None and spatial.fuel_kg is not None:
             car_rows.append(("combustível", f"{spatial.fuel_kg:.1f} kg"))
 
-        cur_y = sep_y - 10
+        cur_y = sep_y - 7
         if len(self._breakdown_section_headers) > 0:
             h1 = self._breakdown_section_headers[0]
             h1.text = "ATRIBUTOS DO PILOTO"
             self._draw_label(h1, left, cur_y)
 
         text_idx = 0
-        cur_y -= 12
+        cur_y -= 10
         for lbl, val in pilot_rows:
             if text_idx < len(self._breakdown_context):
                 label, value = self._breakdown_context[text_idx]
                 label.text = lbl
                 self._draw_label(label, left, cur_y)
                 value.text = val
+                value.color = mark(lbl, values.get(lbl))
                 self._draw_label(value, right, cur_y)
                 text_idx += 1
-            cur_y -= 13
+            cur_y -= 9.5
 
         cur_y -= 2
         arcade.draw_line(left, cur_y, right, cur_y, _PANEL_BORDER, 1)
-        cur_y -= 10
+        cur_y -= 7
 
         if len(self._breakdown_section_headers) > 1:
             h2 = self._breakdown_section_headers[1]
             h2.text = "ESTADO DO CARRO"
             self._draw_label(h2, left, cur_y)
 
-        cur_y -= 12
+        cur_y -= 10
         for lbl, val in car_rows:
             if text_idx < len(self._breakdown_context):
                 label, value = self._breakdown_context[text_idx]
                 label.text = lbl
                 self._draw_label(label, left, cur_y)
                 value.text = val
+                value.color = mark(lbl, values.get(lbl))
                 self._draw_label(value, right, cur_y)
                 text_idx += 1
-            cur_y -= 13
+            cur_y -= 9.5
 
     @staticmethod
     def _breakdown_slice_color(key: str) -> tuple:
@@ -3129,9 +3374,9 @@ class TrackView(arcade.View):
 
     def _standings_bar_now(self) -> tuple[float, float, float, float, int] | None:
         """Barra da classificacao no estado atual, com os mesmos argumentos de
-        ``_draw_standings`` (topo DESIGN_HEIGHT - 96, linhas de 20 px)."""
+        ``_draw_standings``."""
 
-        top, line_h = DESIGN_HEIGHT - 96, 20
+        top, line_h = _STANDINGS_TOP, _STANDINGS_LINE
         total = len(self._playback.standings(self._elapsed))
         visible = self._standings_visible(top, line_h)
         return self._standings_bar_metrics(top, line_h, visible, total)
@@ -3177,7 +3422,7 @@ class TrackView(arcade.View):
                 self._zoom_at(_ZOOM_WHEEL ** scroll_y, x, y)
             return
         total = len(self._playback.standings(self._elapsed))
-        visible = self._standings_visible(DESIGN_HEIGHT - 96, 20)
+        visible = self._standings_visible(_STANDINGS_TOP, _STANDINGS_LINE)
         self._standing_scroll = min(
             max(self._standing_scroll - int(scroll_y), 0), max(0, total - visible)
         )
@@ -3203,9 +3448,9 @@ class TrackView(arcade.View):
         """
 
         left = 20
-        header_y = height - 74
-        top = height - 96
-        line_h = 20
+        header_y = _STANDINGS_HEADER_Y
+        top = _STANDINGS_TOP
+        line_h = _STANDINGS_LINE
         for key, text in self._header_texts.items():
             if key in _FUEL_COLUMNS and not self._show_fuel:
                 continue
@@ -3220,7 +3465,7 @@ class TrackView(arcade.View):
                         0,
                         0,
                         PRIMARY_TEXT_COLOR,
-                        9 if key in ("tyre", "saving") else 12,
+                        7 if key in ("tyre", "saving") else _ROW_FONT_PT,
                         anchor_x=anchor,
                         anchor_y="center",
                         bold=key in ("tyre", "saving"),
@@ -3293,14 +3538,14 @@ class TrackView(arcade.View):
         """
 
         name, time = texts["name"], texts["time"]
-        self._apply_label_size(name, 12)
-        self._apply_label_size(time, 12)
+        self._apply_label_size(name, _ROW_FONT_PT)
+        self._apply_label_size(time, _ROW_FONT_PT)
         name_right = name_x + self._label_width(name)
         room_for_time = time_x - (name_right + _ROW_TEXT_GAP)
         time_width = self._label_width(time)
         if time_width > room_for_time > 0:
             self._apply_label_size(
-                time, max(_ROW_MIN_FONT_PT, 12 * room_for_time / time_width)
+                time, max(_ROW_MIN_FONT_PT, _ROW_FONT_PT * room_for_time / time_width)
             )
             time_width = self._label_width(time)
         time_left = time_x - time_width
@@ -3309,7 +3554,7 @@ class TrackView(arcade.View):
             room_for_name = time_left - _ROW_TEXT_GAP - name_x
             if room_for_name > 0:
                 self._apply_label_size(
-                    name, max(_ROW_MIN_FONT_PT, 12 * room_for_name / name_width)
+                    name, max(_ROW_MIN_FONT_PT, _ROW_FONT_PT * room_for_name / name_width)
                 )
 
     def _draw_fuel_gauge(
@@ -3405,13 +3650,21 @@ class TrackView(arcade.View):
             # A faixa acompanha o texto (com um minimo), em vez de largura fixa.
             # Com largura fixa, ela cobria o inicio da linha de clima (canto
             # superior direito) e o titulo da pista (canto superior esquerdo).
-            band_h = 30
+            band_h = 28
             self._status_text.text = status.label
-            band_w = max(_STATUS_BAND_MIN_W, self._status_text.content_width + 28)
-            left, bottom = (width - band_w) / 2, height - 52
-            arcade.draw_lbwh_rectangle_filled(left, bottom, band_w, band_h, background)
+            band_w = max(
+                _STATUS_BAND_MIN_W, self._label_width(self._status_text) + 28
+            )
+            # Dentro do cabeçalho, encostada à direita: não cobre mais nada.
+            left = _INFO_RIGHT - band_w
+            bottom = (_HEADER_BOTTOM + height - band_h) / 2
+            fill_convex(
+                rounded_points(left, bottom, band_w, band_h, _BAR_RADIUS), background
+            )
             self._status_text.color = foreground
-            self._draw_label(self._status_text, width / 2, bottom + band_h / 2)
+            self._draw_label(
+                self._status_text, left + band_w / 2, bottom + band_h / 2
+            )
 
         entries = self._feed.entries_through(self._playback.leader_laps(self._elapsed), self._elapsed)
         recent = entries[-_FEED_LINES:]
@@ -3420,7 +3673,7 @@ class TrackView(arcade.View):
             text = self._feed_texts[i]
             text.text = f"V{entry.lap:<3} {entry.text}"
             text.color = _FEED_TINT.get(entry.status, _FEED_COLOR)
-            self._draw_label(text, 20, 52 + i * 18)
+            self._draw_label(text, 20, _FEED_BOTTOM + i * _FEED_LINE)
 
 
 def _format_clock(ms: float) -> str:
@@ -3511,7 +3764,7 @@ def _race_circuit_id(race: dict) -> str | None:
 
 
 def show(saved_id: str | None = None) -> None:
-    window = arcade.Window(SCREEN_WIDTH, SCREEN_HEIGHT, "Simulacao", resizable=True)
+    window = arcade.Window(SCREEN_WIDTH, SCREEN_HEIGHT, "Simulação", resizable=True)
     if saved_id:
         try:
             window.show_view(_load_race_view(saved_id))
@@ -3521,7 +3774,7 @@ def show(saved_id: str | None = None) -> None:
             RuntimeError,
             ValueError,
         ) as error:
-            raise SystemExit(f"nao foi possivel abrir a corrida: {error}") from error
+            raise SystemExit(f"não foi possível abrir a corrida: {error}") from error
     else:
         from frontend.arcade.saved_tournaments_view import SavedTournamentsView
 

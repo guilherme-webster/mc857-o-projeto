@@ -28,7 +28,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 
 from f1_simulator.domain.attribute_effects import (
-    consistency_scale,
     detailed_degradation_factor,
 )
 from f1_simulator.domain.driver_error import ASSUMED_DRIVER_ERROR, DriverErrors
@@ -85,6 +84,12 @@ from f1_simulator.domain.speed_dynamics import (
     steady_lap,
 )
 from f1_simulator.domain.strategy import (
+    OPPORTUNISTIC_FRACTION_RANGE,
+    OPPORTUNISTIC_FRACTION_VERSION,
+    WEATHER_HESITATION_AGGRESSION_SPAN,
+    WEATHER_HESITATION_NOISE_WATER,
+    WEATHER_REACTION_MAX_LAPS,
+    WEATHER_REACTION_VERSION,
     FuelStatus,
     HeuristicPitStrategy,
     SpatialPitPlanningParameters,
@@ -104,13 +109,16 @@ from f1_simulator.domain.track_space import (
     ASSUMED_LINE_AMPLITUDE,
     ASSUMED_LINE_WAVELENGTH_M,
     ASSUMED_LINE_WAVELENGTH_SPREAD_M,
+    ASSUMED_OPENING_BRAKING_MS2,
     ASSUMED_OPENING_LATERAL_MS,
     ASSUMED_OPENING_M,
     ASSUMED_PASS_ABORT_GAP_M,
+    ASSUMED_RETURN_LATERAL_MS,
     ASSUMED_START_STRAIGHT_M,
     ASSUMED_START_STRAIGHT_SPREAD_M,
     ASSUMED_TOW_GAIN,
     ASSUMED_TOW_RANGE_M,
+    ASSUMED_VSC_FOLLOW_GAP_M,
     DRIVER_LINES_VERSION,
     LANE_CHANGE_VERSION,
     OPENING_PACK_VERSION,
@@ -122,6 +130,8 @@ from f1_simulator.domain.track_space import (
     _ceiling_at,
     build_track_space,
     integrate_field,
+    lane_change_speed_ms,
+    pit_side_lateral_m,
 )
 from f1_simulator.domain.tyre_temperature import (
     ASSUMED_TYRE_TEMPERATURE,
@@ -155,17 +165,12 @@ WEATHER = "WEATHER"
 #: piloto o atenua. Com pista seca (agua 0) nao ha risco. So atua no motor 2D,
 #: como o abandono mecanico.
 #:
-#: Ordem de grandeza ancorada no historico Trotman v128 (2004-2024,
-#: ``scripts/analyze_wet_incidents.py``): nas corridas molhadas os abandonos por
-#: batida sozinho (Accident, Spun off) passam de ~0,63 para ~1,9-2,1 por 1000
-#: voltas de carro. O motor nao tem batida sozinho em pista seca, entao a chuva
-#: deve acrescentar so a diferenca, ~1,3-1,45 por 1000 voltas: com a pista
-#: saturada, pneu certo e piloto neutro, ``0,00045 * 1 * 3`` da 1,35 por 1000
-#: voltas (~1,9 dos 20 carros em 71 voltas de chuva forte; a v1, 0,0008, dava
-#: ~3,4). Continua ``assumed``: a corrida molhada e inferida pelo ritmo e a
-#: amostra e pequena (15-25 abandonos).
-ASSUMED_WEATHER_CRASH_BASE_PER_LAP = 0.00045
-WEATHER_CRASH_PARAMETER_VERSION = "assumed-weather-crash-v3"
+#: A v3 (0,00045) ancorava a ordem de grandeza no historico Trotman v128
+#: (2004-2024, ``scripts/analyze_wet_incidents.py``): ~1,35 abandonos extras por
+#: 1000 voltas de carro com chuva. A v4 reduz para 0,00025 (~0,75 por 1000) por
+#: escolha do grupo, que viu abandonos demais; ja nao reproduz o historico.
+ASSUMED_WEATHER_CRASH_BASE_PER_LAP = 0.00025
+WEATHER_CRASH_PARAMETER_VERSION = "assumed-weather-crash-v4"
 
 #: Regra do instante do abandono mecanico e por chuva (ADR 0017). O sorteio
 #: continua por volta, no cruzamento da linha da volta ``n``, com o mesmo
@@ -251,7 +256,7 @@ def _trajectories_2d(
     ausentes são nulos. O quinto campo é nulo na pista e é a distância no
     caminho aberto nos boxes. Os dois ultimos sao a decomposicao da velocidade
     NO INSTANTE da amostra (``speed_scale`` e a reparticao das fatias
-    pneu/combustivel/clima/ruido/controle), para o frontend mostrar a
+    pneu/combustivel/clima/controle), para o frontend mostrar a
     decomposicao por tick em vez de por volta; sao nulos quando a decomposicao
     nao esta ativa. Mudanças de fase preservam os dois lados da transição,
     inclusive o início/fim do serviço, para a interpolação não apagar o tempo
@@ -692,20 +697,10 @@ def simulate_2d_race(
     # Atributos (DriverAttributes) por carro, para o painel mostra-los como
     # contexto ao lado da decomposicao; ``None`` quando o carro nao os traz.
     attributes_by_id: dict[str, object] = {}
-    # Ruido de ritmo por volta (issue #139). A escala e o residuo calibrado de
-    # ``model_parameters`` (ms, 1 sigma); o ``consistency_factor`` do piloto a
-    # multiplica, e e so por aqui que esse atributo atua no motor 2D. Sem
-    # ``model_parameters`` nao ha escala declarada e o efeito nao atua.
-    noise_sigma_ms = model_parameters.lap_noise_ms if model_parameters else 0.0
-    noise_skew = model_parameters.lap_noise_skew if model_parameters else 0.0
-    consistency_by_id: dict[str, float] = {}
-    # Um fluxo por piloto, derivado por rotulo: o ruido de um carro nao desloca
-    # o de outro nem os sorteios de contato e de falha mecanica do fluxo
-    # principal. Fontes de teste sem ``spawn`` compartilham o fluxo recebido.
-    noise_streams: dict[str, RandomSource] = {}
-    lap_noise_by_id: dict[str, dict[int, float]] = {}
     # Variacao do servico de box por parada (issue #139), em fluxo proprio por
-    # piloto pelo mesmo motivo do ruido de volta. ``pit_draws`` conta as
+    # piloto: o sorteio de um carro nao desloca o de outro nem os sorteios de
+    # contato e de falha mecanica do fluxo principal. Fontes de teste sem
+    # ``spawn`` compartilham o fluxo recebido. ``pit_draws`` conta as
     # paradas ja sorteadas e compoe o rotulo do sorteio.
     pit_streams: dict[str, RandomSource] = {}
     pit_duration_streams: dict[str, RandomSource] = {}
@@ -726,10 +721,7 @@ def simulate_2d_race(
         physics = physics_for(attrs, base)
         attributes_by_id[did] = attrs
         management[did] = detailed_degradation_factor(attrs)
-        consistency_by_id[did] = consistency_scale(attrs)
-        lap_noise_by_id[did] = {}
         spawn = getattr(rng, "spawn", None)
-        noise_streams[did] = spawn(f"lap-noise:{did}") if spawn else rng
         pit_streams[did] = spawn(f"pit-stop:{did}") if spawn else rng
         pit_duration_streams[did] = spawn(f"pit-duration:{did}") if spawn else rng
         pit_draws[did] = 0
@@ -772,6 +764,9 @@ def simulate_2d_race(
                 compulsory_wear_target_laps=target,
                 reference_lap_ms=entry.get("reference_lap_ms", 90_000.0),
                 weather_switch_bias=entry.get("weather_switch_bias", 1.0),
+                weather_reaction_laps=entry.get("weather_reaction_laps", 0),
+                weather_hesitation=entry.get("weather_hesitation", 0.0),
+                opportunistic_fraction=entry.get("opportunistic_fraction"),
             )
             strategy_plans[did] = {
                 "mode": "custom" if entry.get("strategy") is not None else "heuristic",
@@ -825,9 +820,7 @@ def simulate_2d_race(
             if attrs is None:
                 return None
             return {
-                "archetype": attrs.archetype,
                 "pace_offset_pct": attrs.pace_offset_pct,
-                "consistency_factor": attrs.consistency_factor,
                 "tyre_management_factor": attrs.tyre_management_factor,
                 "aggression": attrs.aggression,
                 "composure": attrs.composure,
@@ -1002,25 +995,6 @@ def simulate_2d_race(
             return 1.0
         return hot_wear_factor(tyre_by_id[did].compound, temp_c, tyre_temperature)
 
-    def _lap_noise_ms(did: str, lap_number: int) -> float:
-        """Desvio de ritmo do piloto nesta volta, em ms (positivo = mais lento).
-
-        Sorteado uma unica vez por carro e por volta e guardado: ``_apply_scale``
-        roda a cada passo de integracao e precisa enxergar sempre o mesmo valor.
-        ``sigma = lap_noise_ms * consistency_factor``; a assimetria calibrada
-        alarga o lado lento e estreita o rapido, como no ruido das paradas.
-        ``_apply_scale`` ja entrega a volta com piso em 1.
-        """
-
-        if noise_sigma_ms == 0.0:
-            return 0.0
-        drawn = lap_noise_by_id[did]
-        if lap_number not in drawn:
-            z = noise_streams[did].standard_normal(f"lap-noise:{did}:lap:{lap_number}")
-            side = 1.0 + noise_skew if z > 0 else 1.0 - noise_skew
-            drawn[lap_number] = noise_sigma_ms * consistency_by_id[did] * side * z
-        return drawn[lap_number]
-
     def _record_breakdown(
         did: str,
         lap_number: int,
@@ -1028,7 +1002,6 @@ def simulate_2d_race(
         tyre_ms: float,
         fuel_ms: float,
         weather_ms: float,
-        noise_ms: float,
         eff: LapEffects,
         speed_scale: float,
         grip_factor: float = 1.0,
@@ -1049,7 +1022,7 @@ def simulate_2d_race(
         volta em ``tyre_temperature_lost_ms``, para avaliar o efeito (#120).
         """
 
-        penalty = tyre_ms + fuel_ms + weather_ms + noise_ms
+        penalty = tyre_ms + fuel_ms + weather_ms
         on_track_ms = base + penalty
         control_ms = on_track_ms * (eff.lap_time_factor - 1.0) + eff.lap_time_loss_ms
         # ``delta_ms`` e o tempo a mais (ou a menos) da volta sobre a referencia.
@@ -1066,19 +1039,17 @@ def simulate_2d_race(
                 "tyre": tyre_ms * unit,
                 "fuel": fuel_ms * unit,
                 "weather": weather_ms * unit,
-                "noise": noise_ms * unit,
                 "race_control": control_ms * unit,
             }
         else:
             shares = dict.fromkeys(
-                ("tyre", "fuel", "weather", "noise", "race_control"), 0.0
+                ("tyre", "fuel", "weather", "race_control"), 0.0
             )
         record = {
             "base_ms": round(base, 3),
             "tyre_ms": round(tyre_ms, 3),
             "fuel_ms": round(fuel_ms, 3),
             "weather_ms": round(weather_ms, 3),
-            "noise_ms": round(noise_ms, 3),
             "control_factor": eff.lap_time_factor,
             "control_loss_ms": eff.lap_time_loss_ms,
             "speed_scale": round(speed_scale, 6),
@@ -1171,11 +1142,7 @@ def simulate_2d_race(
                 0.0, grip_laps[did].delta_ms(grip_factor) - before
             )
             tyre_ms += tyre_temperature_ms
-        # Sob SC/VSC/vermelha o pelotao segue um ritmo imposto: o desvio do
-        # piloto nao se manifesta, e somar ruido ali o deixaria ultrapassar o
-        # ritmo neutralizado.
-        noise_ms = 0.0 if eff.neutralized else _lap_noise_ms(did, lap_number)
-        penalty = tyre_ms + fuel_ms + weather_ms + noise_ms
+        penalty = tyre_ms + fuel_ms + weather_ms
         on_track_ms = (base + penalty) * eff.lap_time_factor + eff.lap_time_loss_ms
         car.speed_scale = base / on_track_ms if on_track_ms > 0 else 1.0
         record = _record_breakdown(
@@ -1185,7 +1152,6 @@ def simulate_2d_race(
             tyre_ms,
             fuel_ms,
             weather_ms,
-            noise_ms,
             eff,
             car.speed_scale,
             grip_factor,
@@ -1788,6 +1754,22 @@ def simulate_2d_race(
             if decision.compound not in compounds_used[did]:
                 compounds_used[did] = (*compounds_used[did], decision.compound)
         else:
+            # Sem empilhar no box: numa parada adiavel (troca por clima ou
+            # oportunidade sob SC/VSC), se o companheiro de equipe ja foi
+            # chamado e ainda nao saiu do pit lane, este carro espera e a
+            # estrategia decide de novo na proxima volta (o atraso de reacao
+            # ja cumprido continua valendo). Paradas por pneu gasto ou regra
+            # obrigatoria nao esperam. Heuristica, nao calibrada.
+            team = team_names.get(did, "")
+            if (
+                decision.deferrable
+                and team
+                and any(
+                    other != did and team_names.get(other) == team
+                    for other in pending_compounds
+                )
+            ):
+                return
             assert pit_lane is not None
             entry = pit_lane.next_entry(car.distance_m)
             exit_d = pit_lane.race_distance(entry, pit_lane.length_m)
@@ -1998,8 +1980,19 @@ def simulate_2d_race(
                 "pit_length_m": pit_lane.length_m,
                 "pit_service_m": pit_lane.service_distance_m,
                 "pit_speed_ms": pit_parameters.speed_limit_kmh / 3.6,
+                # Entra e sai dos boxes pela mesma faixa que os pilotos, para o
+                # desenho ligar a pista ao caminho dos boxes sem salto.
+                "pit_lateral_m": pit_side_lateral_m(
+                    track,
+                    pit_lane,
+                    pit_lane.next_entry(0.0),
+                    pit_parameters.approach_lateral_fraction,
+                ),
+                "pit_approach_m": pit_parameters.approach_distance_m,
+                "pit_exit_merge_m": pit_parameters.exit_merge_distance_m,
+                "lateral_speed_ms": lane_change_speed_ms,
             }
-            if pit_lane is not None
+            if pit_lane is not None and len(pit_lane.points) > 1
             else {}
         ),
     )
@@ -2092,14 +2085,21 @@ def simulate_2d_race(
             if not safety_car_series or (
                 t_ms - safety_car_series[-1][0] >= TRAJECTORY_SAMPLE_MS - 1e-6
             ):
+                # Quarto campo: lateral (m) na pista, para a entrada e a saida
+                # dos boxes acompanharem a faixa dos pilotos.
                 safety_car_series.append(
-                    [t_ms, None, round(in_pit, 2)]
+                    [t_ms, None, round(in_pit, 2), 0.0]
                     if in_pit is not None
-                    else [t_ms, round(safety_car.distance_m % lap_length_m, 2), None]
+                    else [
+                        t_ms,
+                        round(safety_car.distance_m % lap_length_m, 2),
+                        None,
+                        round(safety_car.lateral_m, 2),
+                    ]
                 )
-        elif safety_car_series and safety_car_series[-1][1:] != [None, None]:
+        elif safety_car_series and safety_car_series[-1][1:3] != [None, None]:
             # Dois ``None`` fecham o trecho: o carro saiu de cena.
-            safety_car_series.append([t_ms, None, None])
+            safety_car_series.append([t_ms, None, None, 0.0])
         if stream_live and sample.time_s > window_state["end"]:
             chunk = trajectory_streamer.take_new()
             if any(chunk.values()):
@@ -2275,7 +2275,6 @@ def simulate_2d_race(
         "contact_events_2d": contact_events,
         "retirement_log": retirement_log,
         "contact_model": ASSUMED_CONTACT.as_dict(),
-        "contact_damage_by_driver": {c.driver_id: c.contact_damage for c in cars},
         # Trajetoria espacial para o frontend desenhar carros lado a lado com
         # hitbox. ``track_space_2d`` traz a largura e a escala para converter os
         # metros laterais em unidades do desenho normalizado. Reusa a serie ja
@@ -2336,10 +2335,9 @@ def simulate_2d_race(
                         "com a compostura; so com pista molhada. Sob SC/VSC so "
                         "se confirma na fracao do acidente individual "
                         "neutralizado. Hipotese "
-                        "assumed: a base reproduz o acrescimo de batidas "
+                        "assumed: a base fica abaixo do acrescimo de batidas "
                         "sozinho das corridas molhadas de 2004-2024 no "
-                        "Trotman v128 (~1,35 por 1000 voltas com a pista "
-                        "saturada), nao uma calibracao."
+                        "Trotman v128, por escolha de jogo; nao e calibracao."
                     ),
                 },
                 "tyre_temperature": (
@@ -2356,6 +2354,7 @@ def simulate_2d_race(
                     "parameter_version": LANE_CHANGE_VERSION,
                     "speed_ratio": ASSUMED_LANE_CHANGE_SPEED_RATIO,
                     "min_ms": ASSUMED_LANE_CHANGE_MIN_MS,
+                    "return_ms": ASSUMED_RETURN_LATERAL_MS,
                     "max_ms": ASSUMED_LANE_CHANGE_MS,
                 },
                 "driver_lines": {
@@ -2377,10 +2376,26 @@ def simulate_2d_race(
                 "racecraft": {
                     "origin": "assumed",
                     "parameter_version": RACECRAFT_VERSION,
+                    "opening_braking_ms2": ASSUMED_OPENING_BRAKING_MS2,
                     "follow_braking_ms2": ASSUMED_FOLLOW_BRAKING_MS2,
                     "follow_gap_m": ASSUMED_FOLLOW_GAP_M,
                     "tow_gain": ASSUMED_TOW_GAIN,
                     "tow_range_m": ASSUMED_TOW_RANGE_M,
+                    "vsc_follow_gap_m": ASSUMED_VSC_FOLLOW_GAP_M,
+                },
+                "weather_reaction": {
+                    "origin": "heuristic",
+                    "parameter_version": WEATHER_REACTION_VERSION,
+                    "reaction_max_laps": WEATHER_REACTION_MAX_LAPS,
+                    "hesitation_aggression_span_water": WEATHER_HESITATION_AGGRESSION_SPAN,
+                    "hesitation_noise_water": WEATHER_HESITATION_NOISE_WATER,
+                },
+                "sc_opportunism": {
+                    "origin": "heuristic",
+                    "parameter_version": OPPORTUNISTIC_FRACTION_VERSION,
+                    "remaining_life_fraction_range": list(
+                        OPPORTUNISTIC_FRACTION_RANGE
+                    ),
                 },
                 "side_contact": {
                     **ASSUMED_CONTACT.as_dict(),
@@ -2428,9 +2443,7 @@ def simulate_2d_race(
         if attrs is None:
             return None
         return {
-            "archetype": attrs.archetype,
             "pace_offset_pct": attrs.pace_offset_pct,
-            "consistency_factor": attrs.consistency_factor,
             "tyre_management_factor": attrs.tyre_management_factor,
             "aggression": attrs.aggression,
             "composure": attrs.composure,
@@ -2455,29 +2468,6 @@ def simulate_2d_race(
                     "desvio foi medido na duracao total do pit lane das "
                     "paradas reais; aplica-lo so ao servico e multiplica-lo "
                     "pelo fator ficticio da equipe e hipotese."
-                ),
-            }
-        )
-
-    if noise_sigma_ms > 0.0:
-        # A escala vem da calibracao; multiplica-la pelo atributo ficticio do
-        # piloto e uma escolha heuristica, por isso a premissa declara as duas
-        # origens em vez de herdar o rotulo "calibrado" (ADR 0008).
-        result["assumptions"].append(
-            {
-                "kind": "lap_pace_noise_2d",
-                "origin": "heuristic",
-                "parameter_version": "lap-pace-noise-2d-v1",
-                "lap_noise_ms": noise_sigma_ms,
-                "lap_noise_skew": noise_skew,
-                "lap_noise_origin": "calibrated",
-                "consistency_factor_by_driver": dict(sorted(consistency_by_id.items())),
-                "rationale": (
-                    "Issue #139: cada carro sorteia um desvio de ritmo por "
-                    "volta, sigma = lap_noise_ms * consistency_factor, num "
-                    "fluxo proprio por piloto. Sem ruido em voltas "
-                    "neutralizadas. O residuo calibrado mede voltas reais; "
-                    "aplicar o fator do piloto sobre ele e hipotese."
                 ),
             }
         )

@@ -28,9 +28,7 @@ def current_grid() -> tuple:
     entry = GridEntry("driver:1", "Piloto", "team:1", "Equipe")
     attributes = DriverAttributes(
         driver_id=entry.driver_id,
-        archetype="balanced",
         pace_offset_pct=0.0,
-        consistency_factor=1.0,
         tyre_management_factor=1.0,
         aggression=1.0,
         composure=1.0,

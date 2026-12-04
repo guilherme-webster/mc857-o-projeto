@@ -32,6 +32,7 @@ from frontend.arcade.drawing import (
     draw_rounded_rectangle,
 )
 from frontend.arcade.menu_decor import (
+    draw_icon,
     draw_preview_background,
     draw_shadow,
     draw_slash,
@@ -41,6 +42,7 @@ from frontend.arcade.theme import (
     ACCENT_COLOR,
     ERROR_COLOR,
     MENU_BACKGROUND_COLOR,
+    PANEL_BORDER_COLOR,
     PREVIEW_BACKGROUND_COLOR,
     PRIMARY_TEXT_COLOR,
     SECONDARY_TEXT_COLOR,
@@ -59,7 +61,7 @@ if TYPE_CHECKING:
 # visivel vai de x=CANVAS_ORIGIN_X ate CANVAS_ORIGIN_X + DESIGN_SIZE[0]. O
 # conteudo (x de 450 a 1640) fica centrado nele, com 45 unidades de margem em
 # cada lado. Os y cabem em 0..720: cabecalho 672..720, faixa da etapa 542..612,
-# colunas 16..532.
+# colunas 16..590.
 CANVAS_ORIGIN_X = 405
 #: Base visivel do canvas: o conteudo (y 40..668) cabe abaixo do cabecalho.
 CANVAS_ORIGIN_Y = 20
@@ -88,6 +90,7 @@ SLIDER_TAB_LABELS = {
     "response": "Pós-acidente",
     "mechanical": "Pós-quebra",
 }
+SLIDER_TAB_ICONS = {"incidents": "dice", "response": "warning", "mechanical": "wrench"}
 CRASH_RESPONSE_LABELS = {
     "red": "Bandeira vermelha",
     "sc": "Safety car",
@@ -106,29 +109,36 @@ MECHANICAL_SLIDER_BOUNDS = {
 MECHANICAL_RESPONSE_LABELS = {**CRASH_RESPONSE_LABELS, "none": "Sem bandeira"}
 CRASH_STEP = 5
 SESSION_FIELD_BOUNDS = {
-    "first_lap": (1030, 444, 290, 38),
-    "last_lap": (1340, 444, 290, 38),
+    "first_lap": (1030, 444, 278, 38),
+    "last_lap": (1338, 444, 278, 38),
 }
+# Os botoes "-" e "+" sao segmentos do proprio campo, sem folga entre eles.
+_STEPPER_WIDTH = 38
 SESSION_STEPPER_BOUNDS = {
     field: (
-        (left + width - 74, bottom + 2, 34, height - 4),
-        (left + width - 38, bottom + 2, 34, height - 4),
+        (left + width - 2 * _STEPPER_WIDTH, bottom, _STEPPER_WIDTH, height),
+        (left + width - _STEPPER_WIDTH, bottom, _STEPPER_WIDTH, height),
     )
     for field, (left, bottom, width, height) in SESSION_FIELD_BOUNDS.items()
 }
 # Botoes de acao ficam no canto inferior direito da caixa de clima.
 # Raio dos cantos dos botoes (+/-, paleta de clima e acoes). Limitado pela metade
 # da altura, como em ``draw_rounded_rectangle``.
-BUTTON_RADIUS = 14
-RESET_BOUNDS = (1160, 56, 150, 40)
-CANCEL_BOUNDS = (1320, 56, 150, 40)
-SAVE_BOUNDS = (1480, 56, 150, 40)
-# Caixa de clima: x 1010..1640 (centro 1325). Paleta (150+10+150+10+160 = 480 px)
+BUTTON_RADIUS = 9
+FIELD_RADIUS = 7
+CARD_RADIUS = 14
+# Os dois cartoes da tela, no formato dos da tela inicial.
+TRACK_CARD_BOUNDS = (450, 40, 540, 550)
+SESSION_CARD_BOUNDS = (1010, 40, 630, 550)
+RESET_BOUNDS = (1146, 56, 150, 40)
+CANCEL_BOUNDS = (1306, 56, 150, 40)
+SAVE_BOUNDS = (1466, 56, 150, 40)
+# Caixa de clima: x 1010..1640 (centro 1325). Paleta (130+10+160+10+180 = 490 px)
 # e campos de volta (120+10+120 = 250 px) sao centralizados nesse eixo.
 WEATHER_PALETTE_BOUNDS = {
-    "Seco": (1085, 314, 150, 40),
-    "Chuva leve": (1245, 314, 150, 40),
-    "Chuva intensa": (1405, 314, 160, 40),
+    "Seco": (1080, 314, 130, 40),
+    "Chuva leve": (1220, 314, 160, 40),
+    "Chuva intensa": (1390, 314, 180, 40),
 }
 WEATHER_START_BOUNDS = (1200, 244, 120, 40)
 WEATHER_END_BOUNDS = (1330, 244, 120, 40)
@@ -321,59 +331,58 @@ class RaceConfigurationView(arcade.View):
 
     def _draw_header(self) -> None:
         draw_header(self.window)
-        draw_slash(450, 640)
-        self._text("Configuração da corrida", 474, 630, 28)
+        self._text("Configuração da corrida", 450, 630, 31, anchor_y="center")
 
     def _draw_stage_header(self) -> None:
-        """Faixa da etapa: so as setas de navegacao e o nome do circuito, centralizados."""
+        """Navegacao entre etapas, na linha do titulo e alinhada a direita."""
 
-        self._panel((450, 542, 1190, 70))
-        center_x = 450 + 1190 / 2
-        name_y = 586
-        self._text(
-            self.track_name,
-            center_x,
-            name_y,
-            24,
-            anchor_x="center",
-            anchor_y="center",
-        )
         total = len(self.parent.selected_track_ids)
         stage_text = (
-            "Etapa Única" if total <= 1 else f"Etapa {self.stage_index} de {total}"
+            "ETAPA ÚNICA" if total <= 1 else f"ETAPA {self.stage_index} DE {total}"
         )
-        self._text(stage_text, center_x, 556, 12, SECONDARY_TEXT_COLOR, anchor_x="center", anchor_y="center")
-        # Setas em posicao fixa, nas bordas de uma faixa central: o tamanho do nome
-        # nao as desloca. Nomes longos ficam entre elas.
+        center_y = 630
         arrow_size = 34
-        arrow_bottom = name_y - arrow_size / 2
-        # Distancia do centro da faixa ao centro de cada seta, em unidades de design.
-        arrow_offset = 360
         self._stage_arrows = {}
         # Carrossel ciclico: com mais de uma etapa, as setas sempre aparecem.
-        if total > 1:
-            left = center_x - arrow_offset - arrow_size / 2
-            self._stage_arrows["previous"] = (left, arrow_bottom, arrow_size, arrow_size)
-            left = center_x + arrow_offset - arrow_size / 2
-            self._stage_arrows["next"] = (left, arrow_bottom, arrow_size, arrow_size)
+        if total <= 1:
+            self._text(
+                stage_text, 1640, center_y, 10, ACCENT_COLOR,
+                anchor_x="right", anchor_y="center",
+            )
+            return
+        bottom = center_y - arrow_size / 2
+        self._stage_arrows["previous"] = (1436, bottom, arrow_size, arrow_size)
+        self._stage_arrows["next"] = (1606, bottom, arrow_size, arrow_size)
+        self._text(
+            stage_text, 1538, center_y, 10, ACCENT_COLOR,
+            anchor_x="center", anchor_y="center",
+        )
         for key, bounds in self._stage_arrows.items():
             self._button(bounds, "‹" if key == "previous" else "›")
 
+    def _draw_card(self, bounds: tuple[int, int, int, int], title: str) -> None:
+        """Cartao com titulo, barra vermelha e divisoria, como na tela inicial."""
+
+        self._panel(bounds, (19, 27, 37), radius=CARD_RADIUS)
+        left, bottom, width, height = bounds
+        top = bottom + height
+        draw_slash(left + 24, top - 30)
+        self._text(title, left + 48, top - 30, 20, anchor_y="center")
+        self._divider(left + 24, top - 55, width - 48)
+
+    @staticmethod
+    def _divider(left: float, y: float, width: float) -> None:
+        arcade.draw_line(left, y, left + width, y, PANEL_BORDER_COLOR, 1)
+
     def _draw_session(self) -> None:
-        self._panel((1010, 430, 630, 102))
-        self._text(
-            "Altere o número de voltas do circuito.",
-            1030,
-            512,
-            11,
-            SECONDARY_TEXT_COLOR,
-        )
+        self._draw_card(SESSION_CARD_BOUNDS, "Sessão e clima")
+        self._text("VOLTAS DA CORRIDA", 1030, 514, 10, ACCENT_COLOR)
         labels = (
             ("Volta inicial", 1030),
-            ("Volta final", 1340),
+            ("Volta final", 1338),
         )
         for label, x in labels:
-            self._text(label, x, 488, 13, SECONDARY_TEXT_COLOR)
+            self._text(label, x, 490, 11, SECONDARY_TEXT_COLOR)
         for key, value in (
             ("first_lap", str(self.session.first_lap)),
             ("last_lap", str(self.session.last_lap)),
@@ -385,13 +394,13 @@ class RaceConfigurationView(arcade.View):
             self._panel(bounds)
             if focused:
                 arcade.draw_lbwh_rectangle_outline(*bounds, ACCENT_COLOR, 2)
-            value_x = bounds[0] + (bounds[2] - 74) / 2
+            value_x = bounds[0] + (bounds[2] - 2 * _STEPPER_WIDTH) / 2
             value_y = bounds[1] + 19
             label = self._text(
                 value,
                 value_x,
                 value_y,
-                15,
+                12,
                 anchor_x="center",
                 anchor_y="center",
             )
@@ -402,12 +411,19 @@ class RaceConfigurationView(arcade.View):
             for button_bounds, symbol in zip(
                 SESSION_STEPPER_BOUNDS[key], ("−", "+"), strict=True
             ):
-                self._panel(button_bounds, (26, 37, 50), radius=BUTTON_RADIUS)
+                arcade.draw_line(
+                    button_bounds[0],
+                    button_bounds[1] + 1,
+                    button_bounds[0],
+                    button_bounds[1] + button_bounds[3] - 1,
+                    PANEL_BORDER_COLOR,
+                    1,
+                )
                 self._text(
                     symbol,
                     button_bounds[0] + button_bounds[2] / 2,
                     button_bounds[1] + button_bounds[3] / 2,
-                    17,
+                    15,
                     anchor_x="center",
                     anchor_y="center",
                 )
@@ -424,18 +440,19 @@ class RaceConfigurationView(arcade.View):
         arcade.draw_line(caret_x, y - half, caret_x, y + half, PRIMARY_TEXT_COLOR, 2)
 
     def _draw_track_summary(self) -> None:
-        self._panel((450, 40, 540, 492))
+        self._draw_card(TRACK_CARD_BOUNDS, "Pista e incidentes")
+        self._text("CIRCUITO", 720, 514, 10, ACCENT_COLOR, anchor_x="center")
         # Centro horizontal da caixa da pista (x de 450 a 990).
         # Sem o titulo "Resumo da pista", o nome ocupa o topo da caixa. O nome
         # encolhe ate caber em 500 unidades de design (a caixa tem 540).
         self._text(
-            self.track_name, 720, 484, 22, anchor_x="center", fit_width=500
+            self.track_name, 720, 484, 18, anchor_x="center", fit_width=500
         )
         laps_text = f"{self.schedule.total_laps} voltas"
         if self._preview is not None:
             length = f"{self._preview.lap_length_m / 1000:.3f}".replace(".", ",")
             laps_text += f"   ·   {length} km"
-        self._text(laps_text, 720, 452, 15, SECONDARY_TEXT_COLOR, anchor_x="center")
+        self._text(laps_text, 720, 458, 10, SECONDARY_TEXT_COLOR, anchor_x="center")
         self._panel(TRACK_MAP_BOUNDS, PREVIEW_BACKGROUND_COLOR)
         draw_preview_background(*TRACK_MAP_BOUNDS, 8)
         if self._preview is None:
@@ -444,7 +461,7 @@ class RaceConfigurationView(arcade.View):
                 message,
                 720,
                 320,
-                13,
+                10,
                 ERROR_COLOR if self._track_error else SECONDARY_TEXT_COLOR,
                 anchor_x="center",
             )
@@ -458,18 +475,12 @@ class RaceConfigurationView(arcade.View):
             selected = key == self._slider_tab
             self._panel(
                 bounds,
-                (53, 27, 36) if selected else (23, 33, 45),
-                ACCENT_COLOR if selected else (49, 65, 83),
+                (65, 38, 46) if selected else (26, 36, 48),
+                ACCENT_COLOR if selected else PANEL_BORDER_COLOR,
                 radius=BUTTON_RADIUS,
             )
-            left, bottom, width, height = bounds
-            self._text(
-                SLIDER_TAB_LABELS[key],
-                left + width / 2,
-                bottom + height / 2,
-                13,
-                anchor_x="center",
-                anchor_y="center",
+            self._icon_label(
+                bounds, SLIDER_TAB_LABELS[key], SLIDER_TAB_ICONS[key]
             )
         if self._slider_tab == "incidents":
             for key, bounds in INCIDENT_SLIDER_BOUNDS.items():
@@ -493,13 +504,16 @@ class RaceConfigurationView(arcade.View):
     ) -> None:
         left, bottom, width, height = bounds
         middle = bottom + height / 2
-        self._text(label, 474, middle, 13, SECONDARY_TEXT_COLOR, anchor_y="center")
+        self._text(label, 474, middle, 11, SECONDARY_TEXT_COLOR, anchor_y="center")
         knob = left + fraction * width
-        draw_rounded_rectangle(left, middle - 3, width, 6, 3, (49, 65, 83))
+        draw_rounded_rectangle(left, middle - 3, width, 6, 3, PANEL_BORDER_COLOR)
         if knob - left >= 6:
             draw_rounded_rectangle(left, middle - 3, knob - left, 6, 3, ACCENT_COLOR)
-        arcade.draw_circle_filled(knob, middle, 9, PRIMARY_TEXT_COLOR)
-        self._text(shown, 966, middle, 13, anchor_x="right", anchor_y="center")
+        # Sem ``num_segments`` o Arcade usa poucos lados e o botao vira octogono.
+        arcade.draw_circle_filled(
+            knob, middle, 9, PRIMARY_TEXT_COLOR, num_segments=48
+        )
+        self._text(shown, 966, middle, 11, anchor_x="right", anchor_y="center")
 
     def _slider_bounds(self) -> dict[str, tuple[int, int, int, int]]:
         if self._slider_tab == "incidents":
@@ -536,13 +550,13 @@ class RaceConfigurationView(arcade.View):
         antigo; a linha do tempo mostra os intervalos ja definidos.
         """
 
-        self._panel((1010, 40, 630, 380))
-        self._text("Clima por volta", 1030, 388, 17)
+        self._divider(1034, 422, 582)
+        self._text("CLIMA POR VOLTA", 1030, 392, 10, ACCENT_COLOR)
         self._text(
             "Escolha uma condição e arraste sobre a barra para pintar as voltas.",
             1030,
             364,
-            11,
+            10,
             SECONDARY_TEXT_COLOR,
         )
         for weather, bounds in WEATHER_PALETTE_BOUNDS.items():
@@ -550,15 +564,18 @@ class RaceConfigurationView(arcade.View):
             selected = weather == self.selected_weather
             self._panel(
                 bounds,
-                (53, 27, 36) if selected else (23, 33, 45),
-                ACCENT_COLOR if selected else (49, 65, 83),
+                (65, 38, 46) if selected else (26, 36, 48),
+                ACCENT_COLOR if selected else PANEL_BORDER_COLOR,
                 radius=BUTTON_RADIUS,
             )
             arcade.draw_texture_rect(
                 self._weather_icons[weather],
                 arcade.LBWH(left + 13, bottom + 7, 25, 25),
             )
-            self._text(weather, left + 47, bottom + height / 2, 14, anchor_y="center")
+            self._text(
+                weather, left + 47, bottom + height / 2, 11,
+                anchor_y="center", fit_width=width - 55,
+            )
         for label, bounds, value, field in (
             ("Volta inicial", WEATHER_START_BOUNDS, self._weather_start_text, "start"),
             ("Volta final", WEATHER_END_BOUNDS, self._weather_end_text, "end"),
@@ -568,36 +585,36 @@ class RaceConfigurationView(arcade.View):
                 label,
                 left + width / 2,
                 bottom + height + 6,
-                12,
+                11,
                 SECONDARY_TEXT_COLOR,
                 anchor_x="center",
             )
             self._panel(
                 bounds,
-                (23, 33, 45),
-                ACCENT_COLOR if self._weather_focused_field == field else (49, 65, 83),
+                (26, 36, 48),
+                ACCENT_COLOR if self._weather_focused_field == field else PANEL_BORDER_COLOR,
             )
             self._text(
                 value,
                 left + width / 2,
                 bottom + height / 2,
-                15,
+                12,
                 anchor_x="center",
                 anchor_y="center",
             )
-        self._text(self._status, 1030, 220, 10, SECONDARY_TEXT_COLOR, width=580)
+        self._text(self._status, 1030, 220, 9, SECONDARY_TEXT_COLOR, width=580)
         # Resumo por condicao, abaixo da barra de pintura e a esquerda dos botoes
         # Cancelar/Salvar (que comecam em x=1320). As linhas descem de 16 em 16,
         # para a ultima ficar acima da linha de botoes (que sobe para y=56).
         for index, line in enumerate(weather_breakdown(self.schedule)):
-            self._text(line, 1030, 136 - 16 * index, 13, SECONDARY_TEXT_COLOR, width=280)
+            self._text(line, 1030, 136 - 16 * index, 10, SECONDARY_TEXT_COLOR, width=280)
         left, bottom, width, height = WEATHER_TIMELINE_BOUNDS
-        self._text("1", left, bottom - 20, 12, SECONDARY_TEXT_COLOR)
+        self._text("1", left, bottom - 20, 10, SECONDARY_TEXT_COLOR)
         self._text(
             str(self.schedule.total_laps),
             left + width,
             bottom - 20,
-            12,
+            10,
             SECONDARY_TEXT_COLOR,
             anchor_x="right",
         )
@@ -611,7 +628,7 @@ class RaceConfigurationView(arcade.View):
             width - 2 * inset,
             height - 2 * inset,
             (height - 2 * inset) / 2,
-            (23, 33, 45),
+            (26, 36, 48),
         )
         for weather_range in self.schedule.ranges():
             segment_left = (
@@ -674,16 +691,19 @@ class RaceConfigurationView(arcade.View):
                 body_left, inner_bottom, body_right - body_left, inner_h, color
             )
         if at_start:
-            arcade.draw_circle_filled(inner_left + radius, inner_bottom + radius, radius, color)
+            arcade.draw_circle_filled(inner_left + radius, inner_bottom + radius, radius, color, num_segments=48)
         if at_end:
-            arcade.draw_circle_filled(inner_right - radius, inner_bottom + radius, radius, color)
+            arcade.draw_circle_filled(
+                inner_right - radius, inner_bottom + radius, radius, color,
+                num_segments=48,
+            )
 
     def _draw_weather_actions(self) -> None:
         """Cancelar e Salvar corrida, no canto inferior da caixa de clima."""
 
-        self._button(RESET_BOUNDS, "Redefinir")
+        self._button(RESET_BOUNDS, "Redefinir", icon="repeat")
         self._button(CANCEL_BOUNDS, "Cancelar")
-        self._button(SAVE_BOUNDS, "Salvar", primary=True)
+        self._button(SAVE_BOUNDS, "Salvar", primary=True, icon="check")
 
     def on_mouse_release(self, x: int, y: int, button: int, modifiers: int) -> None:
         if button != arcade.MOUSE_BUTTON_LEFT:
@@ -1119,28 +1139,40 @@ class RaceConfigurationView(arcade.View):
     @staticmethod
     def _panel(
         bounds: tuple[int, int, int, int],
-        fill: tuple[int, ...] = (20, 30, 42),
-        border: tuple[int, ...] = (49, 65, 83),
-        radius: float = 8,
+        fill: tuple[int, ...] = (21, 31, 42),
+        border: tuple[int, ...] = PANEL_BORDER_COLOR,
+        radius: float = FIELD_RADIUS,
     ) -> None:
         draw_shadow(*bounds, radius)
         draw_rounded_panel(*bounds, radius, fill, border)
 
     def _button(
-        self, bounds: tuple[int, int, int, int], label: str, *, primary: bool = False
+        self,
+        bounds: tuple[int, int, int, int],
+        label: str,
+        *,
+        primary: bool = False,
+        icon: str | None = None,
     ) -> None:
         self._panel(
             bounds,
-            (204, 31, 42) if primary else (26, 37, 50),
-            (239, 59, 72) if primary else (49, 65, 83),
+            (203, 27, 43) if primary else (26, 36, 48),
+            (236, 50, 65) if primary else PANEL_BORDER_COLOR,
             radius=BUTTON_RADIUS,
         )
+        self._icon_label(bounds, label, icon)
+
+    def _icon_label(
+        self, bounds: tuple[int, int, int, int], label: str, icon: str | None
+    ) -> None:
+        """Icone e rotulo centralizados em conjunto, como na tela inicial."""
+
         left, bottom, width, height = bounds
-        self._text(
-            label,
-            left + width / 2,
-            bottom + height / 2,
-            15,
-            anchor_x="center",
-            anchor_y="center",
+        center_x = left + width / 2 + (0 if icon is None else 12)
+        middle = bottom + height / 2
+        drawn = self._text(
+            label, center_x, middle, 11, anchor_x="center", anchor_y="center"
         )
+        if icon is not None:
+            icon_x = center_x - self._label_width(drawn) / 2 - 15
+            draw_icon(icon, icon_x, middle, PRIMARY_TEXT_COLOR)

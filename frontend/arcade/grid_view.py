@@ -24,7 +24,6 @@ from frontend.arcade.configuration_state import (
 )
 from frontend.arcade.drawing import caret_visible
 from frontend.arcade.grid_editor import (
-    ARCHETYPE_LABELS,
     ATTRIBUTES,
     MAX_GRID_SIZE,
     MIN_GRID_SIZE,
@@ -93,8 +92,7 @@ _TABLE_COLUMNS = (
     ("P", 30, "right"),
     ("PILOTO", 42, "left"),
     ("EQUIPE", 215, "left"),
-    ("ARQUÉTIPO", 355, "left"),
-    *((spec.short, 490 + i * 48, "right") for i, spec in enumerate(ATTRIBUTES)),
+    *((spec.short, 400 + i * 48, "right") for i, spec in enumerate(ATTRIBUTES)),
 )
 # Rolagem vertical da caixa do piloto: altura de cada atributo e da linha
 # inicial em relacao ao topo da area rolavel, e passo de cada giro da roda.
@@ -1719,7 +1717,6 @@ class GridView(arcade.View):
                 draw_card(
                     36, y - 10, self._panel_left() - 60, ROW_HEIGHT - 2, _SELECTED_BG
                 )
-            attributes = entry["attributes"]
             cells = {
                 "P": (str(i + 1), PRIMARY_TEXT_COLOR),
                 "PILOTO": (
@@ -1727,12 +1724,6 @@ class GridView(arcade.View):
                     PRIMARY_TEXT_COLOR,
                 ),
                 "EQUIPE": (entry["team_name"][:20], SECONDARY_TEXT_COLOR),
-                "ARQUÉTIPO": (
-                    ARCHETYPE_LABELS.get(
-                        attributes["archetype"], attributes["archetype"]
-                    ),
-                    SECONDARY_TEXT_COLOR,
-                ),
             }
             for spec in ATTRIBUTES:
                 value = self._draft.value(driver_id, spec.name)
@@ -1900,10 +1891,9 @@ class GridView(arcade.View):
         )
         self._fit_label(name_text, _ARROW_DOWN_X - _ARROW_UP_X - 34 - 16, 18)
         self._draw_label(name_text, name_center, height - 213)
-        archetype = ARCHETYPE_LABELS.get(entry["attributes"]["archetype"], "")
         self._draw_text(
             "p:team",
-            f"{entry['team_name']} · {archetype}",
+            entry["team_name"],
             x,
             top - 54,
             SECONDARY_TEXT_COLOR,
@@ -1913,7 +1903,7 @@ class GridView(arcade.View):
         characterization = (
             profile["characterization"]
             if profile
-            else "Sem perfil nomeado: atributos sorteados no arquétipo."
+            else "Sem perfil nomeado: atributos sorteados."
         )
         profile_text = self._text(
             "p:profile",

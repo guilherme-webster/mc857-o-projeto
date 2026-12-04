@@ -59,7 +59,7 @@ ASSUMED_TIME_STEP_S = 0.1
 ASSUMED_LANE_CHANGE_MS = 6.0
 ASSUMED_LANE_CHANGE_SPEED_RATIO = 0.1
 ASSUMED_LANE_CHANGE_MIN_MS = 0.5
-LANE_CHANGE_VERSION = "speed-proportional-lane-change-assumed-v1"
+LANE_CHANGE_VERSION = "speed-proportional-lane-change-assumed-v2"
 
 
 def lane_change_speed_ms(speed_ms: float) -> float:
@@ -69,6 +69,30 @@ def lane_change_speed_ms(speed_ms: float) -> float:
         ASSUMED_LANE_CHANGE_MIN_MS,
         min(ASSUMED_LANE_CHANGE_MS, ASSUMED_LANE_CHANGE_SPEED_RATIO * speed_ms),
     )
+
+def pit_side_lateral_m(
+    track: TrackSpace,
+    pit_lane: PitLanePath,
+    entry_distance_m: float,
+    approach_lateral_fraction: float,
+) -> float:
+    """Lateral (m, com sinal) em que um carro encosta para entrar nos boxes.
+
+    O lado e o do primeiro ponto do pit lane em relacao ao eixo na entrada; a
+    distancia e a fracao ``approach_lateral_fraction`` da largura util local.
+    Pilotos e safety car usam a mesma regra, e o frontend ancora o caminho dos
+    boxes nesse lateral, entao quem chega por ele entra sem salto.
+    """
+
+    p_enter = pit_lane.points[1]
+    c_x, c_y = track.position(entry_distance_m, 0.0)
+    pos_l = track.position(entry_distance_m, 1.0)
+    nx, ny = pos_l[0] - c_x, pos_l[1] - c_y
+    dx, dy = p_enter[1] - c_x, p_enter[2] - c_y
+    entry_side = 1.0 if (dx * nx + dy * ny) >= 0 else -1.0
+    usable = track.bounds_at(entry_distance_m).usable_m
+    return entry_side * usable * approach_lateral_fraction
+
 
 #: Folga longitudinal (m) a partir da qual um carro mais rapido "sente" o da
 #: frente e considera tentar passar. Ordem de grandeza de alguns comprimentos
@@ -116,10 +140,17 @@ ASSUMED_OPENING_LATERAL_MS = 2.0
 #: Disputa de posicao (hipoteses assumidas, nao calibradas). Atras de um carro
 #: o piloto antecipa a frenagem em toda a corrida. Nas retas longas, o vacuo
 #: (que aqui resume tambem a asa movel) da velocidade a quem vem de tras.
-RACECRAFT_VERSION = "racecraft-assumed-v1"
-ASSUMED_FOLLOW_BRAKING_MS2 = 10.0
+RACECRAFT_VERSION = "racecraft-assumed-v2"
+#: Na largada o pelotao compacto freia com mais antecedencia; depois dela uma
+#: antecipacao grande custava tempo em toda curva e o lider escapava sozinho.
+ASSUMED_OPENING_BRAKING_MS2 = 10.0
+ASSUMED_FOLLOW_BRAKING_MS2 = 25.0
 ASSUMED_FOLLOW_GAP_M = 1.0
 ASSUMED_TOW_GAIN = 0.05
+ASSUMED_VSC_FOLLOW_GAP_M = 12.0
+#: Fora de uma ultrapassagem o piloto volta a propria linha sem pressa; na
+#: velocidade lateral de ataque isso parecia um salto sem motivo.
+ASSUMED_RETURN_LATERAL_MS = 1.5
 ASSUMED_TOW_RANGE_M = 60.0
 ASSUMED_TOW_LATERAL_M = 4.0
 #: Reta: o teto local e o de adiante ficam acima desta fracao do maximo, para o
@@ -350,6 +381,9 @@ class CarSpaceState:
     #: nulo, o atacante mantem a faixa de ataque ate completar a passagem, em vez
     #: de reavaliar do zero e oscilar ao lado do adversario.
     overtaking: str | None = None
+    #: Lado do alvo (+1 ou -1) escolhido no inicio da manobra. Recalcula-lo pela
+    #: posicao a cada passo fazia o atacante saltar de um lado para o outro.
+    overtaking_side: float = 0.0
     #: ``True`` quando o carro abandonou por contato; para de andar e deixa de
     #: bloquear ou disputar.
     retired: bool = False
@@ -372,8 +406,6 @@ class CarSpaceState:
     #: cada movimento, inclusive serviço/fila dos boxes.
     fuel_kg: float | None = None
     tyre_wear_laps: float | None = None
-    #: Dano fisico acumulado [0,1], separado de pneu, combustivel e margem de seguranca.
-    contact_damage: float = 0.0
     #: Decomposicao da velocidade no instante corrente (speed_scale e as fatias
     #: que variam por tick: pneu, combustivel, clima). Preenchido pelo
     #: orquestrador a cada ``_apply_scale``; emitido nos snapshots para o
@@ -936,6 +968,8 @@ def integrate_field(
                 continue
             start_distance, start_speed = car.distance_m, car.speed_ms
             start_lateral = car.lateral_m
+            #: So em pista livre de regras especiais (volta suave a linha).
+            cruising = False
             car_lap = int(car.distance_m // lap_length) + 1
             neutralized = neutralized_lap is not None and neutralized_lap(car_lap)
             unlapping = False
@@ -990,20 +1024,12 @@ def integrate_field(
                 # Carro que vai parar nos boxes vai para o lado da entrada do pit
                 # lane com antecedência (``approach_distance_m``), como um piloto
                 # real que se posiciona na faixa dos boxes antes da linha:
-                p_enter = pit_lane.points[1]
-                c_x, c_y = track.position(car.pit_request.entry_distance_m, 0.0)
-                pos_l = track.position(car.pit_request.entry_distance_m, 1.0)
-                nx, ny = pos_l[0] - c_x, pos_l[1] - c_y
-                dx, dy = p_enter[1] - c_x, p_enter[2] - c_y
-                entry_side = 1.0 if (dx * nx + dy * ny) >= 0 else -1.0
                 car.overtaking = None
-                entry_usable = track.bounds_at(
-                    car.pit_request.entry_distance_m
-                ).usable_m
-                car.target_lateral_m = (
-                    entry_side
-                    * entry_usable
-                    * pit_parameters.approach_lateral_fraction
+                car.target_lateral_m = pit_side_lateral_m(
+                    track,
+                    pit_lane,
+                    car.pit_request.entry_distance_m,
+                    pit_parameters.approach_lateral_fraction,
                 )
             elif (
                 car.pit_merge_until_m is not None
@@ -1027,6 +1053,7 @@ def integrate_field(
             else:
                 car.pit_merge_lateral_m = None
                 car.pit_merge_until_m = None
+                cruising = True
                 car.target_lateral_m = _lane_decision(
                     car,
                     by_id,
@@ -1072,6 +1099,8 @@ def integrate_field(
                 and not (safety_car is not None and safety_car.active)
             )
             max_step_lat = lane_change_speed_ms(car.speed_ms) * dt_s
+            if car.overtaking is None and cruising:
+                max_step_lat = min(max_step_lat, ASSUMED_RETURN_LATERAL_MS * dt_s)
             if opening:
                 max_step_lat = min(max_step_lat, ASSUMED_OPENING_LATERAL_MS * dt_s)
             delta = car.target_lateral_m - car.lateral_m
@@ -1085,8 +1114,7 @@ def integrate_field(
             # (3) velocidade longitudinal: acelera/freia em direcao ao teto.
             # O teto e reduzido por ``speed_scale`` (pneu, combustivel, clima).
             # Os limites dependem da velocidade (downforce), como no ADR 0015.
-            target = (_ceiling_at(cum, ceiling, car.distance_m) * car.speed_scale
-                      * (1.0 - ASSUMED_CONTACT.maximum_speed_loss * car.contact_damage))
+            target = _ceiling_at(cum, ceiling, car.distance_m) * car.speed_scale
             # Se vai entrar no pit lane, desacelera gradualmente nos ultimos 80 metros:
             if (
                 car.pit_request is not None
@@ -1099,7 +1127,11 @@ def integrate_field(
                     pit_entry_speed + (target - pit_entry_speed) * (dist_to_entry / 80.0)
                 )
             own_target = target
-            neutralized_field = red or (
+            # SC, VSC e vermelha: sem vacuo, erro de freada ou disputa.
+            neutralized_field = neutralized or (
+                safety_car is not None and safety_car.active
+            )
+            virtual = neutralized and not red and not (
                 safety_car is not None and safety_car.active
             )
             if not neutralized_field and _in_tow(
@@ -1113,6 +1145,8 @@ def integrate_field(
                 target = safety_car.target_speed_ms(car, target, cars, race_distance)
             if yellow_zones is not None and not red:
                 target = yellow_zones.target_speed_ms(car, target, cars)
+            if virtual and not unlapping:
+                target = _hold_position_ms(car, target, cars, lap_length)
             if own_target > 0:
                 car.control_limit = min(1.0, target / own_target)
             if victim is not None:
@@ -1156,11 +1190,16 @@ def integrate_field(
                         - (front.length_m + car.length_m) / 2.0
                         - ASSUMED_FOLLOW_GAP_M
                     )
+                    braking = (
+                        ASSUMED_OPENING_BRAKING_MS2
+                        if opening
+                        else ASSUMED_FOLLOW_BRAKING_MS2
+                    )
                     target = min(
                         target,
                         sqrt(
                             front.speed_ms**2
-                            + 2.0 * ASSUMED_FOLLOW_BRAKING_MS2 * max(0.0, free)
+                            + 2.0 * braking * max(0.0, free)
                         ),
                     )
             speed = car.speed_ms
@@ -1175,9 +1214,10 @@ def integrate_field(
             ahead = _nearest_ahead_same_lane(car, visible, race_distance, lap_length)
             if ahead is not None:
                 gap = _forward_gap(car.distance_m, ahead.distance_m, lap_length)
-                limit = car.distance_m + gap - (ahead.length_m + car.length_m) / 2.0
+                limit = _follow_limit_m(car, ahead, gap, dt_s)
                 if proposed > limit:
-                    proposed = max(car.distance_m, limit)
+                    proposed = limit
+                    car.speed_ms = min(car.speed_ms, ahead.speed_ms)
                     car.speed_ms = min(car.speed_ms, ahead.speed_ms)
             # O planejamento considera faixas; a ultima barreira usa os mesmos
             # corpos projetados em qualquer direcao, inclusive durante a troca.
@@ -1686,8 +1726,6 @@ def _resolve_collisions(
             consequence = contact_consequence(
                 closing, (agg_a + agg_b)/2, rng, label, risk_multiplier=risk_multiplier
             )
-            a.contact_damage = min(1.0, a.contact_damage + consequence.damage_fraction / 2)
-            b.contact_damage = min(1.0, b.contact_damage + consequence.damage_fraction / 2)
             retired_ids = []
             if consequence.retires:
                 total = agg_a + agg_b
@@ -1703,9 +1741,6 @@ def _resolve_collisions(
                                "episode": episode, "kind": consequence.kind,
                                "detection": "overlap",
                                "closing_speed_ms": round(closing, 6),
-                               "damage_fraction": consequence.damage_fraction,
-                               "damage_by_driver": {a.driver_id: a.contact_damage,
-                                                    b.driver_id: b.contact_damage},
                                "retired_driver_ids": retired_ids})
     tracker.retain(nearby)
 
@@ -1755,7 +1790,9 @@ def _lane_decision(
                 or (gap > 2 * clearance and my_free < ASSUMED_PASS_GIVE_UP_RATIO * target_free)):
             car.overtaking = None
             return _safe_center(car, by_distance, race_distance_m, usable_m, lap_length_m, home_m)
-        side = 1.0 if car.lateral_m >= 0 else -1.0
+        side = car.overtaking_side or (
+            1.0 if car.lateral_m >= target.lateral_m else -1.0
+        )
         reach = car.width_m * (0.8 + 0.4 * aggression)
         candidate = max(-usable_m, min(usable_m, target.lateral_m + side * reach))
         # O compromisso existente nao revalida o corredor a cada passo.
@@ -1794,6 +1831,7 @@ def _lane_decision(
         if _side_is_clear(car, candidate, by_distance, race_distance_m, lap_length_m):
             # Compromete-se com a ultrapassagem deste carro.
             car.overtaking = ahead.driver_id
+            car.overtaking_side = side
             return candidate
     return car.lateral_m
 
@@ -1897,6 +1935,26 @@ def _side_is_clear(
     return True
 
 
+#: Emparelhado com sobreposicao, o de tras anda nesta fracao do ritmo do outro.
+_OVERLAP_YIELD_RATIO = 0.9
+
+
+def _follow_limit_m(
+    car: CarSpaceState, ahead: CarSpaceState, gap_m: float, dt_s: float
+) -> float:
+    """Ate onde ``car`` pode avancar neste passo sem entrar em ``ahead``.
+
+    Se os dois ja se sobrepoem (encostaram lado a lado), parar em seco faria o
+    carro frear de repente no meio da pista: ele segue um pouco mais devagar que
+    o outro, ate se separarem.
+    """
+
+    limit = car.distance_m + gap_m - (ahead.length_m + car.length_m) / 2.0
+    if limit >= car.distance_m - 1e-6:
+        return max(car.distance_m, limit)
+    return car.distance_m + _OVERLAP_YIELD_RATIO * ahead.speed_ms * dt_s
+
+
 def _nearest_ahead_same_lane(
     car: CarSpaceState,
     by_distance: list[CarSpaceState],
@@ -1976,6 +2034,26 @@ def _end_errors_on_impact(track, by_id, driver_errors: DriverErrors) -> None:
             driver_errors.finish(car.driver_id)
 
 
+def _hold_position_ms(
+    car: CarSpaceState,
+    target_ms: float,
+    cars: list[CarSpaceState],
+    lap_length_m: float,
+) -> float:
+    """Sob VSC ninguem passa: perto do da frente, em qualquer faixa, nao anda mais."""
+
+    for other in cars:
+        if other is car or other.retired or other.pit_state is not None:
+            continue
+        gap = _forward_gap(car.distance_m, other.distance_m, lap_length_m)
+        # Empate exato: so um dos dois cede, para ambos nao pararem.
+        if gap < 1e-9 and other.driver_id > car.driver_id:
+            continue
+        if gap < ASSUMED_VSC_FOLLOW_GAP_M:
+            target_ms = min(target_ms, max(5.0, 0.97 * other.speed_ms))
+    return target_ms
+
+
 def _limited_breakdown(car: CarSpaceState) -> dict | None:
     """Cobre de ``race_control`` o que o limite do passo tira do ritmo proprio.
 
@@ -2010,6 +2088,7 @@ def _frozen(car: CarSpaceState) -> CarSpaceState:
         width_m=car.width_m,
         target_lateral_m=car.target_lateral_m,
         overtaking=car.overtaking,
+        overtaking_side=car.overtaking_side,
         retired=car.retired,
         retired_time_s=car.retired_time_s,
         speed_scale=car.speed_scale,
@@ -2017,7 +2096,6 @@ def _frozen(car: CarSpaceState) -> CarSpaceState:
         pit_state=car.pit_state,
         fuel_kg=car.fuel_kg,
         tyre_wear_laps=car.tyre_wear_laps,
-        contact_damage=car.contact_damage,
         speed_breakdown=_limited_breakdown(car),
         control_limit=car.control_limit,
         team_name=car.team_name,

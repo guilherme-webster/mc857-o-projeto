@@ -92,8 +92,10 @@ NEW_SEED_BOUNDS = (428, 157, 112, 34)
 TRACK_GRID_BOUNDS = (1030, 424, 38, 38)
 PREVIOUS_TRACK_BOUNDS = (1076, 424, 38, 38)
 NEXT_TRACK_BOUNDS = (1198, 424, 38, 38)
-TOGGLE_TRACK_BOUNDS = (994, 204, 242, 42)
-AUTOMATIC_BOUNDS = (994, 156, 242, 42)
+# A coluna da sequência ocupa a mesma faixa vertical da prévia (134 a 398):
+# base do último botão na base da prévia, título encostado no topo dela.
+TOGGLE_TRACK_BOUNDS = (994, 184, 242, 42)
+AUTOMATIC_BOUNDS = (994, 134, 242, 42)
 # Lado a lado na base do painel de regras.
 DRIVERS_BOUNDS = (66, 60, 232, 48)
 SAVED_TOURNAMENTS_BOUNDS = (308, 60, 232, 48)
@@ -133,8 +135,8 @@ _NAME_EDIT_KEYS = (
     arcade.key.HOME,
     arcade.key.END,
 )
-SEQUENCE_ROW_BOUNDS = tuple((994, 338 - 41 * index, 242, 40) for index in range(3))
-SEQUENCE_SCROLL_BOUNDS = (1241, 256, 4, 122)
+SEQUENCE_ROW_BOUNDS = tuple((994, 330 - 46 * index, 242, 40) for index in range(3))
+SEQUENCE_SCROLL_BOUNDS = (1241, 238, 4, 132)
 LOGO_PATH = Path(__file__).with_name("assets") / "f1-logo.png"
 # Preferred size of the desktop window. It is only the starting point: the
 # window is resizable and starts smaller when the screen cannot hold it.
@@ -924,6 +926,12 @@ class ParametersView(UIView):
         self.window.show_view(view)
         return view
 
+    #: Release de um clique comecado em outra tela, a descartar.
+    _ignore_release = False
+
+    def ignore_pending_release(self) -> None:
+        self._ignore_release = True
+
     def show_message(self, message: str, color) -> None:
         """Mostra um aviso na barra de status (ex.: simulacao abortada)."""
 
@@ -1304,7 +1312,7 @@ class ParametersView(UIView):
         )
         draw_slash(66, 516)
         draw_slash(608, 516)
-        arcade.draw_line(612, 486, 1230, 486, PANEL_BORDER_COLOR, 1)
+        arcade.draw_line(612, 486, 1236, 486, PANEL_BORDER_COLOR, 1)
         self._draw_rule_controls()
         self._draw_selection_button()
         self._draw_automatic_button()
@@ -1337,6 +1345,7 @@ class ParametersView(UIView):
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
         """Begin the custom configure-button interaction."""
 
+        self._ignore_release = False
         x, y = self._logical_pointer(x, y)
         if button == arcade.MOUSE_BUTTON_LEFT:
             was_editing = self._editing_name
@@ -1363,6 +1372,9 @@ class ParametersView(UIView):
     def on_mouse_release(self, x: int, y: int, button: int, modifiers: int) -> None:
         """Open the track configurator when the button click completes."""
 
+        if self._ignore_release:
+            self._ignore_release = False
+            return
         x, y = self._logical_pointer(x, y)
         if button != arcade.MOUSE_BUTTON_LEFT:
             return
@@ -2316,7 +2328,7 @@ class ParametersView(UIView):
             (
                 f"SEQUÊNCIA • {len(self._selected_track_ids)} pista(s)",
                 994,
-                388,
+                386,
                 ACCENT_COLOR,
                 10,
             ),
@@ -2409,7 +2421,7 @@ class ParametersView(UIView):
             self._native_text(
                 f"Role para ver etapas {visible_start}–{visible_end} de {len(self._selected_track_ids)}",
                 994,
-                248,
+                112,
                 SECONDARY_TEXT_COLOR,
                 9,
             ).draw()

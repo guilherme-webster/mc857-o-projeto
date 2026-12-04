@@ -27,7 +27,10 @@ from f1_simulator.application.calibrate_car_physics import (
     evaluate_car_physics,
     fit_car_physics,
 )
-from f1_simulator.domain.driver_attributes import ASSUMED_ARCHETYPES, DriverAttributes
+from f1_simulator.domain.driver_attributes import (
+    ASSUMED_ATTRIBUTE_RANGES,
+    DriverAttributes,
+)
 from f1_simulator.domain.speed_dynamics import (
     DEFAULT_CAR_PHYSICS,
     GRAVITY_MS2,
@@ -112,7 +115,6 @@ def _steps(start, stop, step):
 def _attributes(**overrides):
     values = dict(
         pace_offset_pct=0.0,
-        consistency_factor=1.0,
         tyre_management_factor=1.0,
         aggression=1.0,
         composure=1.0,
@@ -120,7 +122,6 @@ def _attributes(**overrides):
     values.update(overrides)
     return DriverAttributes(
         driver_id="driver:test",
-        archetype="balanced",
         sources={name: "manual" for name in values},
         **values,
     )
@@ -232,19 +233,14 @@ class PhysicsForTest(unittest.TestCase):
     def test_no_attribute_dominates_the_lap_time(self):
         # Regressao da issue #139: a compostura 1,30 valia -10,9% de volta,
         # dez vezes a faixa inteira do ritmo, e o arquetipo conservador vencia
-        # sempre. A faixa de cada atributo nos arquetipos deve mover a volta
-        # na mesma ordem de grandeza: nenhuma passa do dobro da do ritmo.
+        # sempre. A faixa de sorteio de cada atributo deve mover a volta na
+        # mesma ordem de grandeza: nenhuma passa do dobro da do ritmo.
         track = _fixture_tracks()[MONACO][0]
 
         def span_ms(name: str) -> float:
-            values = [
-                bound
-                for profile in ASSUMED_ARCHETYPES
-                for bound in getattr(profile, name)
-            ]
             laps = [
                 GripLapTimes(track, physics_for(_attributes(**{name: v}))).lap_ms(1.0)
-                for v in (min(values), max(values))
+                for v in getattr(ASSUMED_ATTRIBUTE_RANGES, name)
             ]
             return abs(laps[0] - laps[1])
 

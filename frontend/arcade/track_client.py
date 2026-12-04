@@ -356,7 +356,7 @@ def _decode_nested(text: str, index: int, depth: int, pace: _Pacer):
             key, index = _JSON_DECODER.raw_decode(text, index)
             index = _skip_space(text, index)
             if not isinstance(key, str) or text[index : index + 1] != ":":
-                raise json.JSONDecodeError("chave invalida", text, index)
+                raise json.JSONDecodeError("chave inválida", text, index)
             index = _skip_space(text, index + 1)
         # As trajetorias sao quase todo o volume: ponto a ponto, onde quer que
         # o bloco esteja no envelope.

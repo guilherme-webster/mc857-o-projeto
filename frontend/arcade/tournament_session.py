@@ -172,5 +172,5 @@ def single_race_session(track: dict, race: dict, name: str, laps: int) -> Tourna
 def _classification(race: LaunchedRace) -> list[dict]:
     classification = race.race.get("classification")
     if not isinstance(classification, list) or not classification:
-        raise ValueError(f"{race.planned.name}: corrida sem classificacao final")
+        raise ValueError(f"{race.planned.name}: corrida sem classificação final")
     return classification

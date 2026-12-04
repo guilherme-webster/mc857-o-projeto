@@ -531,6 +531,11 @@ class SimulationLoadingView(arcade.View):
     def _return_to_form(self, message: str, color) -> None:
         if self._return_view is not None:
             self._return_view.show_message(message, color)
+            # Abortar age no press: o release do mesmo clique cairia na tela de
+            # volta, sobre o botao que inicia a simulacao.
+            ignore = getattr(self._return_view, "ignore_pending_release", None)
+            if ignore is not None:
+                ignore()
             self.window.show_view(self._return_view)
 
     # -- canvas de design ----------------------------------------------------------
@@ -893,7 +898,7 @@ class SimulationLoadingView(arcade.View):
         if not self._grid_loaded:
             message = "Carregando o grid…"
         elif not self._grid:
-            message = "Sem grid no backend: ele sera montado ao iniciar."
+            message = "Sem grid no backend: ele será montado ao iniciar."
         else:
             message = None
         if message is not None:

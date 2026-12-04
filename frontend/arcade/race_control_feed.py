@@ -19,6 +19,7 @@ do incidente ja aparecem sob a nova bandeira.
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -46,6 +47,11 @@ _ENDED = {
     "SC": "Safety car recolhido",
     "RED": "Fim da bandeira vermelha",
 }
+
+# Motivos de troca por clima gerados pelo motor (domain/strategy.py).
+_WATER_REASON = re.compile(
+    r"(?:Chuva: água atingiu|Pista secando: água caiu para) (\d+)%"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +127,8 @@ class RaceControlFeed:
             if event.get("time_ms") is not None:
                 entry = replace(entry, time_ms=float(event["time_ms"]))
             self._entries.append(entry)
+        # ``damage`` so aparece em corridas salvas antes da v3 do contato, em
+        # que o impacto sobrevivido deixava dano; ``impact`` cai em "Contato".
         descriptions = {"damage": "Contato com dano",
                         "retirement": "Abandono por impacto"}
         for event in _sequence(race.get("contact_events_2d")):
@@ -238,9 +246,9 @@ class RaceControlFeed:
             f"{float(item['speed_kmh']):.0f} km/h"
         )
         if item["kind"] == "fuel":
-            return f"{name} sem combustivel ({where})"
+            return f"{name} sem combustível ({where})"
         if item["kind"] == "mechanical":
-            return f"{name} quebrou: pane aleatoria ({where})"
+            return f"{name} quebrou: pane aleatória ({where})"
         return (
             f"{name} rodou na chuva, pneu {item['compound']} ({where})"
         )
@@ -273,15 +281,15 @@ class RaceControlFeed:
         if kind == "race_control_ended":
             return FeedEntry(lap, _ENDED.get(status or "", f"Fim de {status}"), None)
         if kind == "safety_car_unlapping":
-            return FeedEntry(lap, "Retardatarios podem se desdobrar", status)
+            return FeedEntry(lap, "Retardatários podem se desdobrar", status)
         if kind == "safety_car_in":
             return FeedEntry(lap, "Safety car entra nos boxes", status)
         if kind == "red_flag_stopped":
             return FeedEntry(lap, "Corrida suspensa: carros parados nos boxes", status)
         if kind == "red_flag_unlapping":
-            return FeedEntry(lap, "Retardatarios recuperam uma volta", status)
+            return FeedEntry(lap, "Retardatários recuperam uma volta", status)
         if kind == "red_flag_formation":
-            return FeedEntry(lap, "Saida dos boxes atras do safety car", "SC")
+            return FeedEntry(lap, "Saída dos boxes atras do safety car", "SC")
         if kind == "red_flag_green":
             return FeedEntry(lap, "Relargada do grid", "GREEN")
         if kind == "restart_scheduled":
@@ -308,11 +316,14 @@ class RaceControlFeed:
 
 def safety_car_position(
     series: Sequence, t_ms: float, lap_length_m: float
-) -> tuple[float | None, float | None] | None:
-    """``(distancia na volta, distancia nos boxes)`` do safety car, em metros.
+) -> tuple[float | None, float | None, float] | None:
+    """``(distancia na volta, distancia nos boxes, lateral)`` do safety car.
 
-    So uma das duas vem preenchida; ``None`` no lugar do par significa fora de
-    cena. ``series`` e ``[[t_ms, na_volta, nos_boxes], ...]`` em ordem de tempo.
+    Das duas distancias (m) so uma vem preenchida; ``None`` no lugar do trio
+    significa fora de cena. ``series`` e ``[[t_ms, na_volta, nos_boxes,
+    lateral_m], ...]`` em ordem de tempo; o lateral (m) leva o carro para o
+    lado dos boxes antes de entrar e depois de sair, como os pilotos. Corridas
+    salvas antes dele trazem so tres campos e ficam no eixo (lateral 0).
     """
 
     index = bisect_right(series, t_ms, key=lambda point: point[0]) - 1
@@ -320,6 +331,7 @@ def safety_car_position(
         return None
     start_ms, ring, *rest = series[index]
     pit = rest[0] if rest else None
+    lateral = float(rest[1]) if len(rest) > 1 and rest[1] is not None else 0.0
     if ring is None and pit is None:
         return None
     if index + 1 < len(series):
@@ -328,15 +340,23 @@ def safety_car_position(
         share = (t_ms - start_ms) / (end_ms - start_ms) if end_ms > start_ms else 0.0
         if ring is not None and end_ring is not None:
             ring = (ring + ((end_ring - ring) % lap_length_m) * share) % lap_length_m
+            if len(end_rest) > 1 and end_rest[1] is not None:
+                lateral += (float(end_rest[1]) - lateral) * share
         if pit is not None and end_pit is not None:
             pit += (end_pit - pit) * share
-    return ring, pit
+    return ring, pit, lateral
 
 
 def _short_reason(reason: str) -> str:
-    """Tire do motivo da parada o prefixo e o detalhe final entre parenteses."""
+    """Tire do motivo da parada o prefixo e o detalhe final entre parenteses.
 
-    return reason.removeprefix("Estratégia: ").split(" (")[0]
+    Nas trocas por clima o feed mostra só a água na pista: o composto ao lado
+    já diz se foi chuva ou pista secando.
+    """
+
+    short = reason.removeprefix("Estratégia: ").split(" (")[0]
+    water = _WATER_REASON.fullmatch(short)
+    return f"água: {water.group(1)}%" if water else short
 
 
 def _sequence(value: object) -> Sequence:

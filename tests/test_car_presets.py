@@ -72,7 +72,6 @@ def _circle(radius: float, n: int = 120) -> TrackGeometry:
 def _attrs(**overrides) -> DriverAttributes:
     values = dict(
         pace_offset_pct=0.0,
-        consistency_factor=1.0,
         tyre_management_factor=1.0,
         aggression=1.0,
         composure=1.0,
@@ -80,7 +79,6 @@ def _attrs(**overrides) -> DriverAttributes:
     values.update(overrides)
     return DriverAttributes(
         driver_id="driver:test",
-        archetype="balanced",
         sources={name: "manual" for name in values},
         **values,
     )
@@ -237,6 +235,38 @@ class EngineSeamTest(unittest.TestCase):
         slow_in_quick = physics_for(_attrs(pace_offset_pct=0.5), car_pace_to_physics(-1.5))
         GripLapTimes(track, quick_in_slow).lap_ms(1.0)
         GripLapTimes(track, slow_in_quick).lap_ms(1.0)
+
+    def test_team_pace_survives_the_driver_top_speed(self):
+        # Regressao: o v_max sorteado do piloto substituia a reta do carro da
+        # equipe, e o ritmo da equipe deixava de valer na reta.
+        driver = _attrs(v_max_kmh=338.0, a_max_ms2=14.2)
+        team_car = car_pace_to_physics(-1.0)
+        physics = physics_for(driver, team_car)
+        self.assertAlmostEqual(physics.v_max_straight_kmh, 338.0 * 1.01)
+        self.assertAlmostEqual(physics.a_max_ms2, 14.2)
+        # Sem equipe, vale o v_max do piloto sobre o carro de referencia.
+        alone = physics_for(driver)
+        self.assertAlmostEqual(alone.v_max_straight_kmh, 338.0)
+        # Equipe mais rapida, reta mais rapida, para o mesmo piloto.
+        slow = physics_for(driver, car_pace_to_physics(1.0))
+        self.assertGreater(physics.v_max_straight_kmh, alone.v_max_straight_kmh)
+        self.assertLess(slow.v_max_straight_kmh, alone.v_max_straight_kmh)
+
+    def test_team_car_map_does_not_bake_in_the_driver(self):
+        from types import SimpleNamespace
+
+        from f1_simulator.application.build_grid import GridEntry
+        from f1_simulator.application.run_grid_simulation import _car_physics_by_driver
+
+        entry = GridEntry("driver:test", "Teste", "team:x", "Equipe X")
+        # So o ritmo do preset e lido; o resto do preset nao importa aqui.
+        preset = SimpleNamespace(pace_offset_pct=-1.0)
+        cars = _car_physics_by_driver(
+            [entry],
+            {"team:x": preset},
+            attributes={"driver:test": _attrs(v_max_kmh=338.0)},
+        )
+        self.assertEqual(cars["driver:test"], car_pace_to_physics(-1.0))
 
 
 class TwoDEngineWiringTest(unittest.TestCase):

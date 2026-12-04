@@ -26,15 +26,12 @@ def grid_payload() -> dict:
                 "team_id": "team:9",
                 "team_name": "Red Bull",
                 "attributes": {
-                    "archetype": "aggressive",
                     "pace_offset_pct": -0.58,
-                    "consistency_factor": 1.37,
                     "tyre_management_factor": 1.18,
                     "aggression": 1.48,
                     "composure": 0.10,
                     "sources": {
                         "pace_offset_pct": "preset",
-                        "consistency_factor": "generated",
                         "tyre_management_factor": "generated",
                         "aggression": "preset",
                         "composure": "preset",
@@ -48,15 +45,12 @@ def grid_payload() -> dict:
                 "team_id": "team:6",
                 "team_name": "Ferrari",
                 "attributes": {
-                    "archetype": "balanced",
                     "pace_offset_pct": -0.25,
-                    "consistency_factor": 1.05,
                     "tyre_management_factor": 0.95,
                     "aggression": 1.10,
                     "composure": 1.15,
                     "sources": {
                         "pace_offset_pct": "generated",
-                        "consistency_factor": "generated",
                         "tyre_management_factor": "generated",
                         "aggression": "generated",
                         "composure": "generated",

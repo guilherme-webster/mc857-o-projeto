@@ -25,7 +25,6 @@ from f1_simulator.application.catalog import CatalogEntry  # noqa: E402
 
 ATTRIBUTE_FIELDS = (
     "pace_offset_pct",
-    "consistency_factor",
     "tyre_management_factor",
     "aggression",
     "composure",
@@ -101,7 +100,6 @@ class RosterEditTest(unittest.TestCase):
         _, edited, _ = self.state()
 
         # Os valores dependem so da semente e do ID: o elenco nao altera o piloto.
-        self.assertEqual(edited["d3"].archetype, full["d3"].archetype)
         for field in ATTRIBUTE_FIELDS:
             self.assertEqual(
                 getattr(edited["d3"], field), getattr(full["d3"], field), field

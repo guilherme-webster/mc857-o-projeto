@@ -48,9 +48,7 @@ def attributes(entries: tuple[GridEntry, ...]) -> dict[str, DriverAttributes]:
     return {
         entry.driver_id: DriverAttributes(
             driver_id=entry.driver_id,
-            archetype="balanced",
             pace_offset_pct=index / 10,
-            consistency_factor=1.0,
             tyre_management_factor=1.0,
             aggression=1.0,
             composure=1.0,

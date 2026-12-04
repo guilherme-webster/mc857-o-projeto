@@ -175,8 +175,8 @@ DEFAULT_CAR_PHYSICS = CarPhysics()
 #: de curva, ritmo num fator geral sobre as duas velocidades.
 #:
 #: Balanceamento (issue #139). Os tres ganhos sao heuristicos, escolhidos e nao
-#: medidos, e foram dimensionados para que a faixa inteira de cada atributo nos
-#: arquetipos (``ASSUMED_ARCHETYPES``) mova o tempo de volta na mesma ordem de
+#: medidos, e foram dimensionados para que a faixa inteira de cada atributo
+#: (``ASSUMED_ATTRIBUTE_RANGES``) mova o tempo de volta na mesma ordem de
 #: grandeza, cerca de 1% para cada lado em Monaco:
 #:
 #: - ritmo, -0,60% a +0,40%: -1,0% a +0,7% de volta;
@@ -192,18 +192,23 @@ DEFAULT_CAR_PHYSICS = CarPhysics()
 #:
 #: A v2 usava compostura 0,08, escolhida quando quase metade do pelotao
 #: abandonava por contato. Com isso corrigido (issue #174) e o ritmo sorteado
-#: na mesma faixa para os tres arquetipos (``ARCHETYPE_PACE_OFFSET_PCT``), 0,08
+#: na mesma faixa para os tres arquetipos da epoca (removidos na v4), 0,08
 #: dava ao conservador 14 vitorias em 18 corridas de distancia completa
 #: (Bahrein, Monaco e Zandvoort, 4 pilotos por arquetipo). Com 0,04 a posicao
 #: media ficou em 6,9 / 6,5 / 6,1 (agressivo / equilibrado / conservador) e as
 #: vitorias em 5 / 5 / 8. Um teste impede que um atributo volte a dominar.
-_PACE_GAIN = 2.0
-_COMPOSURE_CORNER_GAIN = 0.04
+#:
+#: A v4 corta ritmo e compostura pela metade (2,0 -> 1,0 e 0,04 -> 0,02): juntos
+#: separavam pilotos em mais de 2 s por volta em Interlagos e abriam buracos de
+#: dezenas de segundos no pelotao. As faixas acima descrevem a v3; na v4 ritmo e
+#: compostura valem cerca da metade, e a agressividade passa a pesar tanto quanto.
+_PACE_GAIN = 1.0
+_COMPOSURE_CORNER_GAIN = 0.02
 _AGGRESSION_BRAKE_GAIN = 0.25
 
 #: Versao dos tres ganhos acima, exposta em ``assumptions`` para que uma
 #: corrida salva diga com qual balanceamento de atributos foi simulada.
-DRIVER_PHYSICS_GAINS_VERSION = "driver-physics-gains-v3"
+DRIVER_PHYSICS_GAINS_VERSION = "driver-physics-gains-v4"
 
 
 def physics_for(
@@ -223,8 +228,18 @@ def physics_for(
       aderencia em curva por ``c**2``;
     - a agressividade aumenta o uso de aderencia na freada.
 
-    Consistencia e gestao de pneu nao entram aqui porque ja atuam no ruido e na
-    degradacao.
+    A gestao de pneu nao entra aqui porque ja atua na degradacao.
+
+    Velocidade de reta e aceleracao base do piloto (``v_max_kmh`` e
+    ``a_max_ms2``, sorteadas por piloto) sao definidas no carro de REFERENCIA
+    (``DEFAULT_CAR_PHYSICS``). ``base`` pode ser um carro de equipe ja escalado
+    pelo ritmo (``car_pace_to_physics``); entao o ``v_max`` do piloto e
+    multiplicado pela razao entre a reta de ``base`` e a de referencia, de
+    modo que o ganho de reta da equipe se soma ao do piloto. Antes desta regra
+    o ``v_max`` do atributo substituia a reta de ``base`` e o ritmo da equipe
+    deixava de valer na reta (so restavam aderencia e potencia). O ritmo de
+    equipe nao mexe em ``a_max``, entao o ``a_max_ms2`` do piloto substitui o
+    de ``base`` diretamente. Sem esses dois atributos, valem os de ``base``.
     """
 
     if attributes is None:
@@ -232,15 +247,17 @@ def physics_for(
     pace = 1.0 - attributes.pace_offset_pct / 100.0 * _PACE_GAIN
     corner = 1.0 + (attributes.composure - 1.0) * _COMPOSURE_CORNER_GAIN
     brake = 1.0 + (attributes.aggression - 1.0) * _AGGRESSION_BRAKE_GAIN
+    # Fator de reta do carro (equipe) sobre o de referencia: 1.0 sem equipe.
+    car_scale = base.v_max_straight_kmh / DEFAULT_CAR_PHYSICS.v_max_straight_kmh
     v_base = (
-        float(attributes.v_max_kmh)
+        float(attributes.v_max_kmh) * car_scale
         if getattr(attributes, "v_max_kmh", None) is not None
-        else float(getattr(base, "v_max_straight_kmh", 330.0) or 330.0)
+        else base.v_max_straight_kmh
     )
     a_base = (
         float(attributes.a_max_ms2)
         if getattr(attributes, "a_max_ms2", None) is not None
-        else float(getattr(base, "a_max_ms2", 14.1) or 14.1)
+        else base.a_max_ms2
     )
     return replace(
         base,
@@ -253,7 +270,7 @@ def physics_for(
 
 #: Ganho que traduz o ritmo de carro de equipe (negativo = mais rapido) no
 #: envelope fisico. Diferente do ganho exagerado dos atributos de piloto
-#: (``_PACE_GAIN = 7``), o ritmo do carro e aplicado de forma literal (1:1):
+#: (``_PACE_GAIN``), o ritmo do carro e aplicado de forma literal (1:1):
 #: 1% de ritmo vira ~1% de velocidade de reta e de aderencia. O spread real
 #: entre equipes numa temporada fica na casa de 1-3%, entao o mapeamento 1:1
 #: mantem o pelotao plausivel. Parametro heuristico, nao calibrado (ADR 0008).

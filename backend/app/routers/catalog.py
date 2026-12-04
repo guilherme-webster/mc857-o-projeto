@@ -47,9 +47,7 @@ def list_catalog() -> CatalogResponse:
 
 def _attributes_response(item) -> DriverAttributesResponse:
     return DriverAttributesResponse(
-        archetype=item.archetype,
         pace_offset_pct=item.pace_offset_pct,
-        consistency_factor=item.consistency_factor,
         tyre_management_factor=item.tyre_management_factor,
         aggression=item.aggression,
         composure=item.composure,

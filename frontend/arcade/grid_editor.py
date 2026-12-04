@@ -3,10 +3,10 @@
 O grid vive no backend (``GET/POST/PATCH /catalog/grid``). Este modulo guarda
 a copia recebida, as edicoes ainda nao salvas e as regras de apresentacao:
 rotulos, passo de cada atributo e a leitura de "maior e melhor ou pior", que
-nao e obvia (``consistency_factor`` maior e *mais* ruido; ``pace_offset_pct``
-negativo e mais rapido).
+nao e obvia (``tyre_management_factor`` maior e *mais* desgaste;
+``pace_offset_pct`` negativo e mais rapido).
 
-As faixas por arquetipo sao do dominio (``domain/driver_attributes.py``) e o
+As faixas de sorteio sao do dominio (``domain/driver_attributes.py``) e o
 backend aceita valores fora delas pelo override manual, com origem
 ``manual``. Aqui so se impede o que o contrato rejeita: fatores precisam ser
 positivos.
@@ -46,18 +46,9 @@ ATTRIBUTES = (
         "pace_offset_pct",
         "Ritmo",
         "RITMO",
-        "% na volta; negativo = mais rápido",
+        "negativo = mais rápido",
         0.05,
         None,
-        2,
-    ),
-    AttributeSpec(
-        "consistency_factor",
-        "Consistência",
-        "CONS",
-        "maior = mais variação",
-        0.05,
-        0.05,
         2,
     ),
     AttributeSpec(
@@ -82,7 +73,7 @@ ATTRIBUTES = (
         "composure",
         "Firmeza",
         "FIRM",
-        "maior = defende melhor",
+        "maior = curvas rápidas, menos erros",
         0.05,
         0.05,
         2,
@@ -91,7 +82,7 @@ ATTRIBUTES = (
         "v_max_kmh",
         "Vel. Máx",
         "VMAX",
-        "km/h velocidade máxima",
+        "km/h no carro de referência",
         1.0,
         300.0,
         0,
@@ -108,11 +99,6 @@ ATTRIBUTES = (
 )
 ATTRIBUTE_BY_NAME = {spec.name: spec for spec in ATTRIBUTES}
 
-ARCHETYPE_LABELS = {
-    "aggressive": "Agressivo",
-    "balanced": "Equilibrado",
-    "conservative": "Conservador",
-}
 SOURCE_LABELS = {
     "generated": "sorteado",
     "preset": "perfil",
@@ -357,7 +343,7 @@ class GridDraft:
             "team_id": team_id,
             "team_name": str(entry["team_name"]),
             "pair_id": f"{driver_id}@{team_id}",
-            "attributes": {"archetype": "", "sources": {}},
+            "attributes": {"sources": {}},
             "profile": None,
         }
         self._order.append(driver_id)

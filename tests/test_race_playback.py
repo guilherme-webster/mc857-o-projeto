@@ -402,7 +402,7 @@ class RacePlaybackWithoutFuelTest(unittest.TestCase):
     def test_rejects_malformed_fuel(self) -> None:
         payload = race(1, [car("A", 1, 1.0, **fuel("cheio"))])
         payload["starting_grid"] = [grid_slot(1, "A", fuel_kg=100.0)]
-        with self.assertRaisesRegex(ValueError, "combustivel"):
+        with self.assertRaisesRegex(ValueError, "combustível"):
             RacePlayback(payload)
 
         payload["starting_grid"] = [grid_slot(1, "A", fuel_kg="cheio")]
@@ -489,9 +489,7 @@ def run_engine_race(**options: object) -> dict:
         grid.append(entry)
         attributes[entry.driver_id] = DriverAttributes(
             driver_id=entry.driver_id,
-            archetype="balanced",
             pace_offset_pct=(index - 2) * 0.05,
-            consistency_factor=1.0,
             tyre_management_factor=1.0,
             aggression=1.0,
             composure=1.0,
@@ -684,9 +682,9 @@ class TrackConditionLabelTest(unittest.TestCase):
                 {"lap": 2, "surface_water": 0.42, "track_temp_c": 30.4},
             ]
         }
-        self.assertEqual(track_condition_label(race, 1), "agua 0% · pista 35 °C")
-        self.assertEqual(track_condition_label(race, 2), "agua 42% · pista 30 °C")
-        self.assertEqual(track_condition_label(race, 9), "agua 42% · pista 30 °C")
+        self.assertEqual(track_condition_label(race, 1), "água 0% · pista 35 °C")
+        self.assertEqual(track_condition_label(race, 2), "água 42% · pista 30 °C")
+        self.assertEqual(track_condition_label(race, 9), "água 42% · pista 30 °C")
 
     def test_label_includes_rubber_when_present(self):
         from frontend.arcade.race_playback import track_condition_label
@@ -697,8 +695,8 @@ class TrackConditionLabelTest(unittest.TestCase):
                 {"lap": 2, "surface_water": 0.42, "track_temp_c": 30.4, "rubber": 0.75},
             ]
         }
-        self.assertEqual(track_condition_label(race, 1), "agua 0% · pista 35 °C · borracha 80%")
-        self.assertEqual(track_condition_label(race, 2), "agua 42% · pista 30 °C · borracha 75%")
+        self.assertEqual(track_condition_label(race, 1), "água 0% · pista 35 °C · borracha 80%")
+        self.assertEqual(track_condition_label(race, 2), "água 42% · pista 30 °C · borracha 75%")
 
     def test_label_includes_humidity_when_present(self):
         from frontend.arcade.race_playback import track_condition_label
@@ -709,8 +707,8 @@ class TrackConditionLabelTest(unittest.TestCase):
                 {"lap": 2, "surface_water": 0.42, "track_temp_c": 30.4, "humidity_pct": 82.0, "rubber": 0.75},
             ]
         }
-        self.assertEqual(track_condition_label(race, 1), "agua 0% · pista 35 °C · umidade 50% · borracha 80%")
-        self.assertEqual(track_condition_label(race, 2), "agua 42% · pista 30 °C · umidade 82% · borracha 75%")
+        self.assertEqual(track_condition_label(race, 1), "água 0% · pista 35 °C · umidade 50% · borracha 80%")
+        self.assertEqual(track_condition_label(race, 2), "água 42% · pista 30 °C · umidade 82% · borracha 75%")
 
     def test_label_interpolates_rubber_from_live_series(self):
         from frontend.arcade.race_playback import track_condition_label
@@ -721,8 +719,8 @@ class TrackConditionLabelTest(unittest.TestCase):
                 [1000.0, 0.1, 34.0, 0.82],
             ]
         }
-        self.assertEqual(track_condition_label(race, 1, t_ms=0.0), "agua 0% · pista 35 °C · borracha 80%")
-        self.assertEqual(track_condition_label(race, 1, t_ms=500.0), "agua 5% · pista 34 °C · borracha 81%")
+        self.assertEqual(track_condition_label(race, 1, t_ms=0.0), "água 0% · pista 35 °C · borracha 80%")
+        self.assertEqual(track_condition_label(race, 1, t_ms=500.0), "água 5% · pista 34 °C · borracha 81%")
 
     def test_label_interpolates_humidity_from_live_series(self):
         from frontend.arcade.race_playback import track_condition_label
@@ -733,8 +731,8 @@ class TrackConditionLabelTest(unittest.TestCase):
                 [1000.0, 0.1, 34.0, 0.82, 70.0],
             ]
         }
-        self.assertEqual(track_condition_label(race, 1, t_ms=0.0), "agua 0% · pista 35 °C · umidade 50% · borracha 80%")
-        self.assertEqual(track_condition_label(race, 1, t_ms=500.0), "agua 5% · pista 34 °C · umidade 60% · borracha 81%")
+        self.assertEqual(track_condition_label(race, 1, t_ms=0.0), "água 0% · pista 35 °C · umidade 50% · borracha 80%")
+        self.assertEqual(track_condition_label(race, 1, t_ms=500.0), "água 5% · pista 34 °C · umidade 60% · borracha 81%")
 
     def test_label_interpolates_live_series_without_rubber(self):
         from frontend.arcade.race_playback import track_condition_label
@@ -745,7 +743,7 @@ class TrackConditionLabelTest(unittest.TestCase):
                 [1000.0, 0.1, 34.0],
             ]
         }
-        self.assertEqual(track_condition_label(race, 1, t_ms=0.0), "agua 0% · pista 35 °C")
+        self.assertEqual(track_condition_label(race, 1, t_ms=0.0), "água 0% · pista 35 °C")
 
     def test_older_races_without_the_block_show_only_the_rain(self):
         from frontend.arcade.race_playback import track_condition_label

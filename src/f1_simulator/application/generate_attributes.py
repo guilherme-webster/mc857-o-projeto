@@ -10,20 +10,14 @@ from typing import Literal
 
 from f1_simulator.domain.driver_attributes import (
     A_MAX_RANGE_MS2,
-    ASSUMED_ARCHETYPES,
+    ASSUMED_ATTRIBUTE_RANGES,
     ATTRIBUTE_FIELDS,
     CAR_ATTRIBUTE_FIELDS,
     V_MAX_RANGE_KMH,
-    Archetype,
-    ArchetypeProfile,
+    AttributeRanges,
     DriverAttributes,
-    archetype_profile,
 )
-from f1_simulator.domain.random_source import (
-    RandomSource,
-    uniform_float,
-    uniform_index,
-)
+from f1_simulator.domain.random_source import RandomSource, uniform_float
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,14 +25,13 @@ class DriverPreset:
     """Preset ficticio validado, independente do formato JSON de origem.
 
     ``values`` pode fixar qualquer subconjunto dos atributos. Os demais campos
-    ainda sao sorteados dentro do arquétipo do preset, preservando a variedade
-    e a reproducibilidade. A metainformacao explicita que esses numeros sao
+    mantem o valor sorteado para o piloto, preservando a variedade e a
+    reproducibilidade. A metainformacao explicita que esses numeros sao
     heuristicas narrativas, nao observacoes sobre a pessoa nomeada.
     """
 
     driver_id: str
     driver_name: str
-    archetype: Archetype
     values: Mapping[str, float]
     characterization: str
     source_kind: Literal["heuristic"]
@@ -89,41 +82,26 @@ def generate_attributes(
     driver_ids: Sequence[str],
     rng: RandomSource,
     *,
-    forced_archetypes: Mapping[str, Archetype] | None = None,
-    catalogue: tuple[ArchetypeProfile, ...] = ASSUMED_ARCHETYPES,
+    ranges: AttributeRanges = ASSUMED_ATTRIBUTE_RANGES,
 ) -> tuple[DriverAttributes, ...]:
     """Sorteie atributos por piloto usando fluxos e rotulos estaveis.
 
-    Cada piloto recebe um filho de ``rng`` para o arquetipo e outro para os
-    campos, ambos chaveados pelo ID. Assim, o resultado de um piloto depende
-    apenas da semente e do ID, e nao do elenco do grid. Cada campo usa seu
-    proprio nome como rotulo. Campos novos sao acrescentados ao fim de ``ATTRIBUTE_FIELDS``
-    para que os valores historicos dos campos v1 nao mudem para a mesma semente.
+    Cada piloto recebe um filho de ``rng`` chaveado pelo ID, de modo que o
+    resultado de um piloto depende apenas da semente e do ID, e nao do elenco
+    do grid. Cada campo usa seu proprio nome como rotulo e e sorteado de forma
+    uniforme e independente dentro de ``ranges``; remover ou acrescentar um
+    campo nao desloca os sorteios dos demais.
     """
 
     unique = list(dict.fromkeys(driver_ids))
     if len(unique) != len(driver_ids):
         raise ValueError("driver_ids must be unique")
-    forced = dict(forced_archetypes or {})
-    unknown = [driver_id for driver_id in forced if driver_id not in unique]
-    if unknown:
-        raise ValueError(f"forced archetype for unknown driver: {unknown}")
-
-    names = tuple(profile.name for profile in catalogue)
 
     result = []
     for driver_id in sorted(unique):
-        if driver_id in forced:
-            name = forced[driver_id]
-        else:
-            # Fluxo proprio do piloto: o arquetipo nao depende de quem mais esta
-            # no grid, so da semente e do ID.
-            archetype_source = rng.spawn(f"attributes:archetype:{driver_id}")
-            name = names[uniform_index(archetype_source, "archetype", len(names))]
-        profile = archetype_profile(name, catalogue)
         field_source = rng.spawn(f"attributes:{driver_id}")
         values = {
-            field: uniform_float(field_source, field, *getattr(profile, field))
+            field: uniform_float(field_source, field, *getattr(ranges, field))
             for field in ATTRIBUTE_FIELDS
         }
         perf_source = rng.spawn(f"attributes:car_perf:{driver_id}")
@@ -139,15 +117,10 @@ def generate_attributes(
         result.append(
             DriverAttributes(
                 driver_id=driver_id,
-                archetype=name,
-                pace_offset_pct=values["pace_offset_pct"],
-                consistency_factor=values["consistency_factor"],
-                tyre_management_factor=values["tyre_management_factor"],
-                aggression=values["aggression"],
-                composure=values["composure"],
                 sources=sources,
                 v_max_kmh=v_max,
                 a_max_ms2=a_max,
+                **values,
             )
         )
     return tuple(result)
@@ -156,18 +129,14 @@ def generate_attributes(
 def apply_presets(
     attributes: Sequence[DriverAttributes],
     presets: Mapping[str, DriverPreset],
-    rng: RandomSource,
-    *,
-    catalogue: tuple[ArchetypeProfile, ...] = ASSUMED_ARCHETYPES,
 ) -> tuple[DriverAttributes, ...]:
     """Aplique presets aos pilotos presentes sem afetar os demais.
 
-    O arquétipo do preset substitui o sorteado originalmente. Por esse motivo,
-    todos os campos do piloto sao re-sorteados no mesmo fluxo deterministico,
-    agora dentro das faixas corretas, antes de os valores fixados receberem
-    origem ``preset``. Presets de pilotos fora do grid sao ignorados de forma
-    intencional; o arquivo representa o catalogo de 2024, enquanto cada grid
-    normalmente contem apenas um subconjunto dele.
+    Os valores fixados pelo preset substituem os sorteados e recebem origem
+    ``preset``; os campos que o preset omite mantem o valor e a origem
+    sorteados, que ja vieram da mesma faixa unica. Presets de pilotos fora do
+    grid sao ignorados de forma intencional; o arquivo representa o catalogo de
+    2024, enquanto cada grid normalmente contem apenas um subconjunto dele.
     """
 
     by_id = {item.driver_id: item for item in attributes}
@@ -184,24 +153,10 @@ def apply_presets(
         preset = presets.get(item.driver_id)
         if preset is None:
             continue
-        profile = archetype_profile(preset.archetype, catalogue)
-        field_source = rng.spawn(f"attributes:{item.driver_id}")
-        values = {
-            field: uniform_float(field_source, field, *getattr(profile, field))
-            for field in ATTRIBUTE_FIELDS
-        }
         sources = dict(item.sources)
-        for field in ATTRIBUTE_FIELDS:
-            sources[field] = "generated"
-        for field, value in preset.values.items():
-            values[field] = value
+        for field in preset.values:
             sources[field] = "preset"
-        updated[item.driver_id] = replace(
-            item,
-            archetype=preset.archetype,
-            sources=sources,
-            **values,
-        )
+        updated[item.driver_id] = replace(item, sources=sources, **preset.values)
 
     return tuple(updated[item.driver_id] for item in attributes)
 

@@ -36,6 +36,9 @@ from f1_simulator.domain.speed_dynamics import (
 )
 from f1_simulator.domain.strategy import (
     DEFAULT_HEURISTIC_PIT_PARAMETERS,
+    draw_opportunistic_fraction,
+    draw_weather_hesitation,
+    draw_weather_reaction_laps,
     draw_weather_switch_bias,
 )
 from f1_simulator.domain.track_condition import (
@@ -285,21 +288,22 @@ def _setup_echo(setup: RaceSetup) -> dict:
     return payload
 
 
-def _strategy_offset(
-    rng: RandomSource, driver_id: str, archetype: str | None = None
-) -> int:
-    """Preferência por piloto em fluxo isolado, para o offset da estrategia."""
+def _strategy_offset(rng: RandomSource, driver_id: str) -> int:
+    """Preferência por piloto em fluxo isolado, para o offset da estrategia.
+
+    Uniforme em ``[-amplitude, +amplitude]`` voltas. Ate a v3 dos atributos o
+    arquetipo somava -1/+1 volta (agressivo/conservador); com o arquetipo
+    removido, o offset depende so da semente e do ID do piloto.
+    """
 
     amplitude = DEFAULT_HEURISTIC_PIT_PARAMETERS.driver_variation_amplitude_laps
     stream = rng.spawn(f"strategy:offset:{driver_id}")  # type: ignore[attr-defined]
-    base_offset = (
+    return (
         uniform_index(
             stream, f"strategy:offset:{driver_id}:uniform-index", 2 * amplitude + 1
         )
         - amplitude
     )
-    archetype_bias = {"aggressive": -1, "conservative": 1}.get(archetype or "", 0)
-    return max(-amplitude, min(amplitude, base_offset + archetype_bias))
 
 
 def _track_states(setup: RaceSetup, reference_lap_time_ms: float) -> tuple[TrackState, ...]:
@@ -333,6 +337,27 @@ def _starting_compound(track_states: tuple[TrackState, ...]) -> str:
 
     best = best_tyre_class(track_states[0].surface_water) if track_states else SLICK
     return "MEDIUM" if best == SLICK else best
+
+
+def _weather_reaction_laps(rng, driver_id: str, aggression: float) -> int:
+    """Demora do piloto para trocar por clima, tambem num fluxo proprio."""
+
+    label = f"strategy:weather-reaction:{driver_id}"
+    return draw_weather_reaction_laps(aggression, rng.spawn(label), label)
+
+
+def _weather_hesitation(rng, driver_id: str, aggression: float) -> float:
+    """Hesitacao do piloto ao clima (fracao de agua), num fluxo proprio."""
+
+    label = f"strategy:weather-hesitation:{driver_id}"
+    return draw_weather_hesitation(aggression, rng.spawn(label), label)
+
+
+def _opportunistic_fraction(rng, driver_id: str) -> float:
+    """Disposicao do piloto a aproveitar o SC/VSC, num fluxo proprio."""
+
+    label = f"strategy:opportunism:{driver_id}"
+    return draw_opportunistic_fraction(rng.spawn(label), label)
 
 
 def _weather_switch_bias(rng, driver_id: str, aggression: float) -> float:
@@ -410,13 +435,18 @@ def _run_2d(
             "attributes": attributes[entry.driver_id],
             "aggression": attributes[entry.driver_id].aggression,
             "compound": starting_compound,
-            "strategy_offset_laps": _strategy_offset(
-                rng, entry.driver_id, attributes[entry.driver_id].archetype
-            ),
+            "strategy_offset_laps": _strategy_offset(rng, entry.driver_id),
             "reference_lap_ms": reference_lap_time_ms,
             "weather_switch_bias": _weather_switch_bias(
                 rng, entry.driver_id, attributes[entry.driver_id].aggression
             ),
+            "weather_reaction_laps": _weather_reaction_laps(
+                rng, entry.driver_id, attributes[entry.driver_id].aggression
+            ),
+            "weather_hesitation": _weather_hesitation(
+                rng, entry.driver_id, attributes[entry.driver_id].aggression
+            ),
+            "opportunistic_fraction": _opportunistic_fraction(rng, entry.driver_id),
         }
         for position, entry in enumerate(grid, start=1)
     ]
@@ -770,13 +800,18 @@ def _car_physics_by_driver(
     car_overrides_by_driver: Mapping[str, float] | None = None,
     attributes: Mapping[str, DriverAttributes] | None = None,
 ) -> dict[str, CarPhysics]:
-    """Envelope fisico por piloto a partir dos presets de carro por equipe e atributos.
+    """Carro de equipe por piloto, a partir dos presets de carro e overrides.
 
-    Sem presets nem overrides, devolve o carro com os limites base do piloto
-    (ou de referencia unico). Equipes do grid sem preset ficam de fora e caem
-    no carro com os atributos base sorteados do piloto.
+    O resultado e a ``base`` que ``physics_for`` recebe; os limites sorteados
+    do piloto (``v_max_kmh``, ``a_max_ms2``) NAO entram aqui. ``physics_for``
+    os aplica sobre esta base, multiplicando o ``v_max`` do piloto pelo fator
+    de reta da equipe. Montar o carro com o ``v_max`` do piloto aqui fazia o
+    atributo entrar duas vezes, e a segunda apagava o ritmo da equipe na reta.
+    Equipes sem preset e pilotos sem override ficam de fora e usam o carro de
+    referencia. ``attributes`` fica na assinatura por compatibilidade.
     """
 
+    del attributes  # aplicados depois, em ``physics_for``
     overrides = dict(car_overrides_by_driver or {})
     by_team = (
         {team_id: preset.pace_offset_pct for team_id, preset in car_presets.items()}
@@ -785,27 +820,10 @@ def _car_physics_by_driver(
     )
     result: dict[str, CarPhysics] = {}
     for entry in grid:
-        attrs = attributes.get(entry.driver_id) if attributes else None
-        v_max = (
-            float(attrs.v_max_kmh)
-            if attrs and attrs.v_max_kmh is not None
-            else DEFAULT_CAR_PHYSICS.v_max_straight_kmh
-        )
-        a_max = (
-            float(attrs.a_max_ms2)
-            if attrs and attrs.a_max_ms2 is not None
-            else DEFAULT_CAR_PHYSICS.a_max_ms2
-        )
-        base_car = replace(DEFAULT_CAR_PHYSICS, v_max_straight_kmh=v_max, a_max_ms2=a_max)
-
-        has_team = entry.team_id in by_team
-        has_override = entry.driver_id in overrides
-        if has_team or has_override:
+        if entry.team_id in by_team or entry.driver_id in overrides:
             team_pace = by_team.get(entry.team_id, 0.0)
             driver_pace = team_pace + overrides.get(entry.driver_id, 0.0)
-            result[entry.driver_id] = car_pace_to_physics(driver_pace, base=base_car)
-        elif attrs is not None and (v_max != DEFAULT_CAR_PHYSICS.v_max_straight_kmh or a_max != DEFAULT_CAR_PHYSICS.a_max_ms2):
-            result[entry.driver_id] = base_car
+            result[entry.driver_id] = car_pace_to_physics(driver_pace)
     return result
 
 

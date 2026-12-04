@@ -1,4 +1,4 @@
-"""Contratos dos atributos v2, presets ficticios e borda HTTP do grid."""
+"""Contratos dos atributos v4, presets ficticios e borda HTTP do grid."""
 
 from __future__ import annotations
 
@@ -36,15 +36,20 @@ from f1_simulator.application.generate_attributes import (  # noqa: E402
 )
 from f1_simulator.domain.attribute_effects import attributes_assumption  # noqa: E402
 from f1_simulator.domain.driver_attributes import (  # noqa: E402
-    ASSUMED_ARCHETYPES,
+    ASSUMED_ATTRIBUTE_RANGES,
     ATTRIBUTE_FIELDS,
     PARAMETER_VERSION,
     DriverAttributes,
-    archetype_profile,
 )
 from f1_simulator.domain.random_source import SeededRandomSource  # noqa: E402
 
 PRESETS_PATH = ROOT / "configs" / "drivers" / "perfis-ficticios.json"
+#: Sorteio da v4 para a semente 42. O ritmo coincide com o da v3 (mesma
+#: faixa, mesmo fluxo e rotulo); os demais campos mudaram com as faixas unicas.
+EXPECTED_SEED_42 = (
+    ("driver:830", 0.07317790770241128, 0.9769360138292854, 1.4051519856022536, 0.9277996667422354),
+    ("driver:839", -0.5928675853802419, 0.7184030037172999, 0.9111948342451288, 1.230365295743919),
+)
 
 
 def generated(driver_ids: list[str], seed: int = 42) -> tuple[DriverAttributes, ...]:
@@ -60,8 +65,8 @@ class DriverAttributesV2Test(unittest.TestCase):
 
         self.assertGreater(item.aggression, 0)
         self.assertGreater(item.composure, 0)
-        self.assertEqual(item.parameter_version, "assumed-driver-attributes-v3")
-        self.assertEqual(PARAMETER_VERSION, "assumed-driver-attributes-v3")
+        self.assertEqual(item.parameter_version, "assumed-driver-attributes-v4")
+        self.assertEqual(PARAMETER_VERSION, "assumed-driver-attributes-v4")
         assumption = attributes_assumption(item)
         self.assertEqual(assumption["aggression"], item.aggression)
         self.assertEqual(assumption["composure"], item.composure)
@@ -72,76 +77,58 @@ class DriverAttributesV2Test(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         replace(item, **{field: invalid})
 
-    def test_archetype_ranges_include_aggression_and_composure(self) -> None:
-        expected = {
-            "aggressive": ((1.20, 1.50), (0.85, 1.05)),
-            "balanced": ((0.90, 1.10), (0.90, 1.10)),
-            "conservative": ((0.60, 0.85), (1.05, 1.30)),
-        }
+    def test_archetype_and_consistency_were_removed(self) -> None:
+        item = generated(["driver:830"])[0]
 
-        for name, (aggression, composure) in expected.items():
-            with self.subTest(archetype=name):
-                profile = archetype_profile(name)  # type: ignore[arg-type]
-                self.assertEqual(profile.aggression, aggression)
-                self.assertEqual(profile.composure, composure)
-                self.assertEqual(profile.source_kind, "heuristic")
-                self.assertEqual(profile.parameter_version, PARAMETER_VERSION)
+        self.assertNotIn("consistency_factor", ATTRIBUTE_FIELDS)
+        self.assertFalse(hasattr(item, "archetype"))
+        self.assertFalse(hasattr(item, "consistency_factor"))
+        assumption = attributes_assumption(item)
+        self.assertNotIn("archetype", assumption)
+        self.assertNotIn("consistency_factor", assumption)
 
-    def test_generation_stays_inside_every_archetype_range(self) -> None:
-        for profile in ASSUMED_ARCHETYPES:
-            item = generate_attributes(
-                ["driver:1"],
-                SeededRandomSource(81).spawn("attributes"),
-                forced_archetypes={"driver:1": profile.name},
-            )[0]
+    def test_single_ranges_are_the_union_of_the_former_archetypes(self) -> None:
+        self.assertEqual(ASSUMED_ATTRIBUTE_RANGES.pace_offset_pct, (-0.60, 0.40))
+        self.assertEqual(ASSUMED_ATTRIBUTE_RANGES.tyre_management_factor, (0.65, 1.45))
+        self.assertEqual(ASSUMED_ATTRIBUTE_RANGES.aggression, (0.60, 1.50))
+        self.assertEqual(ASSUMED_ATTRIBUTE_RANGES.composure, (0.85, 1.30))
+        self.assertEqual(ASSUMED_ATTRIBUTE_RANGES.source_kind, "heuristic")
+        self.assertEqual(ASSUMED_ATTRIBUTE_RANGES.parameter_version, PARAMETER_VERSION)
+
+    def test_generation_stays_inside_the_ranges(self) -> None:
+        ids = [f"driver:{n}" for n in range(1, 41)]
+        for item in generate_attributes(ids, SeededRandomSource(81).spawn("attributes")):
             for field in ATTRIBUTE_FIELDS:
-                with self.subTest(archetype=profile.name, field=field):
-                    low, high = getattr(profile, field)
+                with self.subTest(driver=item.driver_id, field=field):
+                    low, high = getattr(ASSUMED_ATTRIBUTE_RANGES, field)
                     self.assertLessEqual(low, getattr(item, field))
                     self.assertLessEqual(getattr(item, field), high)
 
-    def test_v1_fields_keep_exact_values_for_the_same_seed(self) -> None:
+    def test_fields_keep_exact_values_for_the_same_seed(self) -> None:
         """Literais da geracao atual para a semente 42.
 
-        Histórico: os literais foram capturados antes de aggression/composure e
-        recapturados na v3 (issue #139, faixa de ritmo unica). A v4 passou a
-        sortear o arquetipo com fluxo proprio por piloto (so semente e ID); por
-        isso o arquetipo de ``driver:830`` e os campos que dependem dele mudaram,
-        e ``driver:839`` nao mudou. Quem reproduzir uma montagem da semente 42
-        feita antes da v4 recebe valores diferentes; grids ja salvos nao mudam,
-        pois os atributos ficam gravados no JSON do grid.
+        Histórico: os literais foram capturados antes de aggression/composure,
+        recapturados na v3 (issue #139, faixa de ritmo unica) e quando o
+        arquetipo passou a ter fluxo proprio por piloto. Na v4 o arquetipo e a
+        consistencia sairam e cada campo e sorteado na faixa unica, com o mesmo
+        fluxo e rotulo de antes; por isso os valores mudaram de novo. Quem
+        reproduzir uma montagem da semente 42 feita antes da v4 recebe valores
+        diferentes; grids ja salvos nao mudam, pois os atributos ficam
+        gravados no JSON do grid.
         """
 
         items = generated(["driver:830", "driver:839"], seed=42)
         observed = tuple(
             (
                 item.driver_id,
-                item.archetype,
                 item.pace_offset_pct,
-                item.consistency_factor,
                 item.tyre_management_factor,
+                item.aggression,
+                item.composure,
             )
             for item in items
         )
-        self.assertEqual(
-            observed,
-            (
-                (
-                    "driver:830",
-                    "aggressive",
-                    0.07317790770241128,
-                    1.2226010051859821,
-                    1.418383995200751,
-                ),
-                (
-                    "driver:839",
-                    "aggressive",
-                    -0.5928675853802419,
-                    1.1256511263939875,
-                    1.253731611415043,
-                ),
-            ),
-        )
+        self.assertEqual(observed, EXPECTED_SEED_42)
 
 
 class DriverPresetAdapterTest(unittest.TestCase):
@@ -151,16 +138,19 @@ class DriverPresetAdapterTest(unittest.TestCase):
         self.assertEqual(len(presets), 24)
         verstappen = presets["driver:830"]
         self.assertEqual(verstappen.driver_name, "Max Verstappen")
-        self.assertEqual(verstappen.archetype, "aggressive")
         self.assertEqual(verstappen.source_kind, "heuristic")
-        self.assertEqual(verstappen.parameter_version, "fictional-driver-presets-v1")
+        self.assertEqual(verstappen.parameter_version, "fictional-driver-presets-v2")
         self.assertLess(verstappen.values["pace_offset_pct"], 0)
         self.assertGreater(verstappen.values["aggression"], 1.2)
 
-    def test_rejects_unknown_fields_and_values_outside_archetype(self) -> None:
+    def test_rejects_unknown_fields_and_values_outside_the_ranges(self) -> None:
         payload = json.loads(PRESETS_PATH.read_text(encoding="utf-8"))
         for mutation, message in (
             (lambda data: data.update({"extra": True}), "campos desconhecidos"),
+            (
+                lambda data: data["drivers"][0].update({"archetype": "balanced"}),
+                "campos desconhecidos",
+            ),
             (
                 lambda data: data["drivers"][0]["attributes"].update(
                     {"aggression": 9.0}
@@ -183,34 +173,26 @@ class DriverPresetAdapterTest(unittest.TestCase):
 
 
 class ApplyDriverPresetsTest(unittest.TestCase):
-    def test_preset_archetype_rerolls_omitted_fields_reproducibly(self) -> None:
+    def test_preset_fixes_its_values_and_keeps_the_generated_rest(self) -> None:
         presets = load_driver_presets(PRESETS_PATH)
-        source = SeededRandomSource(42).spawn("attributes")
-        before = generate_attributes(["driver:830", "driver:999"], source)
-        after = apply_presets(before, presets, source)
-        repeated = apply_presets(before, presets, source)
+        before = generated(["driver:830", "driver:999"])
+        after = apply_presets(before, presets)
 
-        self.assertEqual(after, repeated)
+        self.assertEqual(after, apply_presets(before, presets))
         self.assertEqual(after[1], before[1])
         item = after[0]
-        profile = archetype_profile("aggressive")
-        self.assertEqual(item.archetype, "aggressive")
         self.assertEqual(item.pace_offset_pct, -0.58)
         self.assertEqual(item.aggression, 1.48)
         self.assertEqual(item.sources["aggression"], "preset")
-        self.assertEqual(item.sources["consistency_factor"], "generated")
-        self.assertLessEqual(
-            profile.consistency_factor[0], item.consistency_factor
-        )
-        self.assertLessEqual(
-            item.consistency_factor, profile.consistency_factor[1]
-        )
+        # Campo que o preset omite: valor e origem sorteados, intactos.
+        self.assertEqual(item.tyre_management_factor, before[0].tyre_management_factor)
+        self.assertEqual(item.sources["tyre_management_factor"], "generated")
 
     def test_manual_override_has_precedence_over_preset_and_generated(self) -> None:
         presets = load_driver_presets(PRESETS_PATH)
         source = SeededRandomSource(42).spawn("attributes")
         with_presets = apply_presets(
-            generate_attributes(["driver:830"], source), presets, source
+            generate_attributes(["driver:830"], source), presets
         )
         edited = apply_overrides(
             with_presets,
@@ -222,7 +204,7 @@ class ApplyDriverPresetsTest(unittest.TestCase):
         self.assertEqual(edited.sources["aggression"], "manual")
         self.assertEqual(edited.sources["composure"], "manual")
         self.assertEqual(edited.sources["pace_offset_pct"], "preset")
-        self.assertEqual(edited.sources["consistency_factor"], "generated")
+        self.assertEqual(edited.sources["tyre_management_factor"], "generated")
 
 
 class CatalogPresetIntegrationTest(unittest.TestCase):
@@ -260,7 +242,6 @@ class CatalogPresetIntegrationTest(unittest.TestCase):
         item = apply_presets(
             generate_attributes(["driver:830"], source),
             load_driver_presets(PRESETS_PATH),
-            source,
         )[0]
         with patch.object(
             catalog_router.catalog,
@@ -313,7 +294,6 @@ class CatalogPresetIntegrationTest(unittest.TestCase):
         item = apply_presets(
             generate_attributes(["driver:830"], source),
             load_driver_presets(PRESETS_PATH),
-            source,
         )[0]
 
         state = catalog_service._serialize_grid((entry,), {entry.driver_id: item}, 42)
@@ -322,6 +302,20 @@ class CatalogPresetIntegrationTest(unittest.TestCase):
         self.assertEqual(pairs, (entry,))
         self.assertEqual(restored[entry.driver_id], item)
         self.assertEqual(seed, 42)
+
+    def test_grid_saved_before_v4_still_loads_without_removed_fields(self) -> None:
+        entry = GridEntry("driver:830", "Max Verstappen", "team:9", "Red Bull")
+        item = generated(["driver:830"])[0]
+        state = catalog_service._serialize_grid((entry,), {entry.driver_id: item}, 42)
+        legacy = state["grid"][0]["attributes"]
+        legacy["archetype"] = "aggressive"
+        legacy["consistency_factor"] = 1.3
+        legacy["sources"]["consistency_factor"] = "generated"
+
+        _, restored, _ = catalog_service._deserialize_grid(state)
+
+        self.assertEqual(restored[entry.driver_id], item)
+        self.assertNotIn("consistency_factor", restored[entry.driver_id].sources)
 
 
 if __name__ == "__main__":

@@ -41,7 +41,6 @@ def fixture_geometry(circuit_id: str = MONACO) -> TrackGeometry:
 def attribute(driver_id: str, **overrides: float) -> DriverAttributes:
     values = {
         "pace_offset_pct": 0.0,
-        "consistency_factor": 1.0,
         "tyre_management_factor": 1.0,
         "aggression": 1.0,
         "composure": 1.0,
@@ -49,7 +48,6 @@ def attribute(driver_id: str, **overrides: float) -> DriverAttributes:
     values.update(overrides)
     return DriverAttributes(
         driver_id=driver_id,
-        archetype="balanced",
         sources={name: "generated" for name in ATTRIBUTE_FIELDS},
         **values,
     )

@@ -1105,7 +1105,7 @@ def _build_timelines(
                         )
                     except (TypeError, ValueError) as error:
                         raise ValueError(
-                            f"{driver_id}: combustivel malformado no history: {error!r}"
+                            f"{driver_id}: combustível malformado no history: {error!r}"
                         ) from error
                     if fuel is None:
                         fuels[driver_id] = None
@@ -1194,7 +1194,7 @@ def track_condition_label(race: Mapping, lap: int, t_ms: float | None = None) ->
     parts = []
     if isinstance(water, (int, float)):
         # Pista seca aparece como 0%, em vez de a agua sumir do painel.
-        parts.append(f"agua {round(max(0.0, water) * 100)}%")
+        parts.append(f"água {round(max(0.0, water) * 100)}%")
     if isinstance(temp, (int, float)):
         parts.append(f"pista {temp:.0f} °C")
     if isinstance(humidity, (int, float)):

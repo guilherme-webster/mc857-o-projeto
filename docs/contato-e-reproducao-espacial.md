@@ -1,7 +1,7 @@
 # Contato e reprodução espacial — diagnóstico das issues #174 e #175
 
-O modelo `spatial-contact-severity-assumed-v2` distingue proximidade, encontro
-físico, dano e abandono. Seus limiares são **hipóteses**, sem calibração em
+O modelo `spatial-contact-severity-assumed-v3` distingue proximidade, encontro
+físico e abandono. Seus limiares são **hipóteses**, sem calibração em
 acidentes reais. A margem lateral de 30 cm orienta o planejamento; ela não
 dispara um sorteio de abandono. O detector compara os retângulos orientados
 no mesmo XY usado pela geometria. A proteção de movimento consulta subpassos
@@ -9,16 +9,18 @@ de até meia largura de carro para reduzir atravessamentos entre extremos.
 
 Um episódio é avaliado uma vez, até que os corpos se separem por 0,5 m. Um
 contato com aproximação normal relativa de até 2 m/s é toque leve e não causa
-dano ou abandono, independentemente da velocidade absoluta na pista. Acima
-disso o dano aumenta 0,025 por m/s excedente, dividido entre os envolvidos. O
+abandono, independentemente da velocidade absoluta na pista. Acima disso o
 risco de abandono cresce quadraticamente até a referência de 12 m/s e é
-limitado a 0,8, modulado pela agressividade. Um carro com dano máximo pode
-perder até 15% do teto de velocidade. Esses valores ficam em `ContactParameters`
-e são publicados em `contact_model` e `assumptions`.
+limitado a 0,8, modulado pela agressividade. Um impacto sem abandono não tem
+outro efeito. Até a v2, ele deixava dano (0,025 por m/s excedente, dividido
+entre os envolvidos) que cortava até 15% do teto de velocidade; esse dano foi
+removido. Esses valores ficam em `ContactParameters` e são publicados em
+`contact_model` e `assumptions`.
 
-`contact_events_2d` registra tempo, par, episódio, aproximação, gravidade e dano
-de cada carro. A tela mostra o toque e o dano no instante correspondente; o
-painel de velocidade não antecipa o dano antes do contato. Só abandonos entram
+`contact_events_2d` registra tempo, par, episódio, aproximação e tipo (`touch`,
+`impact` ou `retirement`; corridas salvas antes da v3 trazem `damage` no lugar
+de `impact`, além do dano de cada carro). A tela mostra o contato no instante
+correspondente. Só abandonos entram
 como incidentes no controle de prova. A zona de largada e as neutralizações
 mantêm as supressões de disputa existentes.
 

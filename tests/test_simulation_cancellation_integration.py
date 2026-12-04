@@ -142,9 +142,9 @@ class CancelIntegrationTest(unittest.TestCase):
                     self.assertEqual(model["passing_opportunity"]["parameter_version"],
                                      "passing-opportunity-revalidation-assumed-v2")
                     self.assertEqual(model["side_contact"]["parameter_version"],
-                                     "spatial-contact-severity-assumed-v2")
+                                     "spatial-contact-severity-assumed-v3")
                     self.assertIn("contact_events_2d", result)
-                    self.assertIn("contact_damage_by_driver", result)
+                    self.assertNotIn("contact_damage_by_driver", result)
                     self.assertEqual(
                         json.loads(current.read_text(encoding="utf-8")), result
                     )

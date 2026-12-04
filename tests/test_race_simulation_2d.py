@@ -16,7 +16,6 @@ from f1_simulator.domain.race_simulation_2d import simulate_2d_race
 from f1_simulator.domain.random_source import SeededRandomSource
 from f1_simulator.domain.track_condition import LiveTrackCondition
 from f1_simulator.domain.weather import RainLevel, WeatherState
-from tests.geometry_support import attribute
 from tests.model_support import parameters, track
 from tests.race_invariants import (
     assert_classification_invariants,
@@ -92,7 +91,7 @@ class RaceSimulation2DTest(unittest.TestCase):
     def test_contact_rate_is_disclosed_as_assumed_and_versioned(self):
         contact = self.plain["assumptions"][0]["side_contact"]
         self.assertEqual(contact["origin"], "assumed")
-        self.assertEqual(contact["parameter_version"], "spatial-contact-severity-assumed-v2")
+        self.assertEqual(contact["parameter_version"], "spatial-contact-severity-assumed-v3")
         self.assertEqual(contact["risk_basis"], "one_consequence_per_physical_episode")
         self.assertEqual(contact["harmless_closing_ms"], 2.0)
         self.assertNotIn("base_rate_per_second", contact)
@@ -274,73 +273,38 @@ class RaceSimulation2DTest(unittest.TestCase):
         )
 
 
-class LapPaceNoiseTest(unittest.TestCase):
-    """Ruido de ritmo por volta escalado pelo ``consistency_factor`` (issue #139)."""
+class NoLapPaceNoiseTest(unittest.TestCase):
+    """O motor 2D nao sorteia mais ruido de ritmo por volta.
 
-    LAPS = 3
+    Ate esta versao cada carro sorteava um desvio por volta com o residuo
+    calibrado de ``model-v1.json`` (issue #139). Ele foi removido: com os
+    mesmos atributos, a volta so muda por pneu, combustivel, clima, controle
+    de prova e disputa.
+    """
 
     @classmethod
     def setUpClass(cls):
-        cls.geometry = real_geometry()
-        cls.model = parameters()
-
-    def run_race(self, consistency: float | None, *, with_model: bool = True):
         entry = entrants(1)[0]
-        if consistency is not None:
-            entry["attributes"] = attribute(
-                entry["driver_id"], consistency_factor=consistency
-            )
-        return simulate_2d_race(
+        cls.race = simulate_2d_race(
             [entry],
-            self.geometry,
-            total_laps=self.LAPS,
+            real_geometry(),
+            total_laps=3,
             rng=SeededRandomSource(5),
-            model_parameters=self.model if with_model else None,
+            model_parameters=parameters(),
             race_control=None,
         )
 
-    @staticmethod
-    def noise_by_lap(race) -> dict[str, float]:
-        laps = race["speed_breakdown"]["cars"]["d1"]["laps"]
-        return {lap: data["noise_ms"] for lap, data in laps.items()}
+    def test_breakdown_has_no_noise_slice(self):
+        for data in self.race["speed_breakdown"]["cars"]["d1"]["laps"].values():
+            self.assertNotIn("noise_ms", data)
+            self.assertNotIn("noise", data["delta_shares"])
 
-    def test_noise_scales_exactly_with_the_consistency_factor(self):
-        # Mesmo piloto e mesma semente: o fluxo do ruido e o mesmo, so a
-        # escala muda. E por aqui que o atributo atua no motor 2D.
-        steady = self.noise_by_lap(self.run_race(0.5))
-        erratic = self.noise_by_lap(self.run_race(1.5))
-        self.assertTrue(any(value != 0.0 for value in steady.values()))
-        for lap, value in steady.items():
-            with self.subTest(lap=lap):
-                self.assertAlmostEqual(erratic[lap], 3.0 * value, places=2)
-
-    def test_noise_follows_the_calibrated_scale(self):
-        # |z| <= 6 com folga: o desvio nao pode passar de alguns sigmas.
-        limit = 6.0 * self.model.lap_noise_ms
-        for value in self.noise_by_lap(self.run_race(1.0)).values():
-            self.assertLess(abs(value), limit)
-
-    def test_noise_changes_the_race_time(self):
-        steady = self.run_race(0.5)["classification"][0]["total_time_ms"]
-        erratic = self.run_race(1.5)["classification"][0]["total_time_ms"]
-        self.assertNotEqual(steady, erratic)
-
-    def test_without_model_parameters_there_is_no_noise(self):
-        race = self.run_race(1.5, with_model=False)
-        self.assertEqual(set(self.noise_by_lap(race).values()), {0.0})
-        kinds = {item["kind"] for item in race["assumptions"]}
+    def test_noise_is_not_declared_as_an_assumption(self):
+        kinds = {item["kind"] for item in self.race["assumptions"]}
         self.assertNotIn("lap_pace_noise_2d", kinds)
 
-    def test_noise_is_disclosed_as_heuristic_over_a_calibrated_scale(self):
-        race = self.run_race(1.5)
-        entry = next(
-            item for item in race["assumptions"] if item["kind"] == "lap_pace_noise_2d"
-        )
-        self.assertEqual(entry["origin"], "heuristic")
-        self.assertEqual(entry["lap_noise_origin"], "calibrated")
-        self.assertEqual(entry["lap_noise_ms"], self.model.lap_noise_ms)
-        self.assertEqual(entry["consistency_factor_by_driver"], {"d1": 1.5})
-        self.assertEqual(race, self.run_race(1.5))
+    def test_contact_damage_is_not_reported(self):
+        self.assertNotIn("contact_damage_by_driver", self.race)
 
 
 if __name__ == "__main__":

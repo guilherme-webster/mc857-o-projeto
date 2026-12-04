@@ -311,6 +311,38 @@ def draw_icon(name: str, x: float, y: float, color: tuple[int, ...]) -> None:
             _shape_texture(name, tuple(color), round(pixel_scale(), 3)),
             arcade.LBWH(x - width / 2, y - height / 2, width, height),
         )
+    elif name == "warning":
+        line(-7.5, -6, 7.5, -6)
+        line(-7.5, -6, 0, 7)
+        line(0, 7, 7.5, -6)
+        line(0, 2.5, 0, -1.5)
+        line(0, -4.5, 0, -2.8)
+    elif name == "wrench":
+        # Cabo na diagonal e boca aberta na ponta de cima.
+        arcade.draw_line(x - 6, y - 6, x + 1, y + 1, color, 3.2)
+        arcade.draw_arc_outline(x + 3, y + 3, 8.5, 8.5, color, 80, 370, 3.6)
+    elif name == "drop":
+        arcade.draw_arc_outline(x, y - 2, 9, 9, color, 160, 380, 3)
+        line(-4.2, -0.5, 0, 7)
+        line(0, 7, 4.2, -0.5)
+    elif name == "humidity":
+        # Três traços de névoa: umidade do ar.
+        for dy, dx in ((4, 0), (0, 2), (-4, -1)):
+            line(-6 + dx, dy, 5 + dx, dy)
+    elif name == "thermometer":
+        line(0, -2, 0, 6)
+        arcade.draw_circle_filled(x, y - 4, 3.2, color)
+        line(2, 4, 4.5, 4)
+        line(2, 1, 4.5, 1)
+    elif name == "tyre":
+        arcade.draw_circle_outline(x, y, 6, color, 2.4)
+        arcade.draw_circle_outline(x, y, 2, color, 1.2)
+    elif name == "rain":
+        arcade.draw_arc_filled(x - 2, y + 2, 8, 8, color, 0, 180)
+        arcade.draw_arc_filled(x + 3, y + 2, 6, 6, color, 0, 180)
+        line(-6, 2, 6, 2)
+        for dx in (-4, 0, 4):
+            line(dx, -1, dx - 2, -6)
     elif name == "plus":
         line(-6, 0, 6, 0)
         line(0, -6, 0, 6)

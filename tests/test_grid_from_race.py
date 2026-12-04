@@ -155,7 +155,7 @@ class GridProfilesTest(unittest.TestCase):
         source = SeededRandomSource(42).spawn("attributes")
         items = generate_attributes([driver_id], source)
         if with_presets:
-            items = apply_presets(items, load_driver_presets(PRESETS_PATH), source)
+            items = apply_presets(items, load_driver_presets(PRESETS_PATH))
         with (
             patch.object(catalog_service, "DRIVER_PRESETS_JSON", PRESETS_PATH),
             patch.object(
