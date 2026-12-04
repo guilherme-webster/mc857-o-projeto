@@ -26,7 +26,7 @@ from frontend.arcade.theme import ACCENT_COLOR, SECONDARY_TEXT_COLOR
 HEADER_BOTTOM = 650
 LOGO_PATH = Path(__file__).with_name("assets") / "f1-logo.png"
 _DESIGN = (1280, 720)
-_BAND_COLOR = (12, 17, 24)
+_BAND_COLOR = (7, 8, 12)
 
 _brand: dict[tuple, arcade.Text] = {}
 

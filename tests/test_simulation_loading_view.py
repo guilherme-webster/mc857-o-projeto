@@ -9,6 +9,7 @@ from frontend.arcade.simulation_loading_view import (
     next_index,
     progress_fraction,
     progress_text,
+    short_name,
 )
 
 
@@ -75,6 +76,12 @@ class CarouselTest(unittest.TestCase):
         self.assertEqual(next_index(0, 1, 3), 1)
         self.assertEqual(next_index(2, 1, 3), 0)
         self.assertEqual(next_index(0, -1, 3), 2)
+
+
+class DriverSpotlightTest(unittest.TestCase):
+    def test_short_name_keeps_initial_and_last_name(self) -> None:
+        self.assertEqual(short_name("Mário de Araújo Cabral"), "M. Cabral")
+        self.assertEqual(short_name("Senna"), "Senna")
 
 
 if __name__ == "__main__":

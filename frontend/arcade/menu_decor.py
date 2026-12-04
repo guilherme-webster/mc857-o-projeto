@@ -113,7 +113,7 @@ def draw_sharp_image(
 def draw_backdrop(header_bottom: float, origin_x: float = 0.0) -> None:
     """Ondas ao fundo e bandeira quadriculada no canto superior direito."""
 
-    for base, amplitude, alpha in ((560, 46, 8), (520, 62, 6), (80, 34, 7)):
+    for base, amplitude, alpha in ((560, 46, 5), (520, 62, 4), (80, 34, 4)):
         crest = [
             (origin_x + x, base + amplitude * sin(x / 230 + base) + (x / 1280) ** 2 * 90)
             for x in range(0, 1281, 40)
@@ -247,8 +247,8 @@ def _shape_texture(name: str, color: tuple[int, ...], scale: float) -> arcade.Te
 
 
 #: Degrade do fundo das previas (topo -> base) e amplitude do granulado.
-_PREVIEW_TOP = (25, 31, 40)
-_PREVIEW_BOTTOM = (13, 17, 24)
+_PREVIEW_TOP = (19, 22, 30)
+_PREVIEW_BOTTOM = (9, 11, 16)
 
 
 #: Byte aleatorio -> cinza em torno de 128 (sem efeito) com +-4 de granulado.
@@ -343,6 +343,21 @@ def draw_icon(name: str, x: float, y: float, color: tuple[int, ...]) -> None:
         line(-6, 2, 6, 2)
         for dx in (-4, 0, 4):
             line(dx, -1, dx - 2, -6)
+    elif name == "flag":
+        line(-6, -7, -6, 7)
+        # Quadriculada: casas alternadas num pano de 3 x 2.
+        for column in range(3):
+            for row in range(2):
+                if (column + row) % 2 == 0:
+                    arcade.draw_lbwh_rectangle_filled(
+                        x - 5 + column * 4, y - 1 + row * 4, 4, 4, color
+                    )
+        arcade.draw_lbwh_rectangle_outline(x - 5, y - 1, 12, 8, color, 1)
+    elif name == "eye":
+        arcade.draw_ellipse_outline(x, y, 16, 10, color, 1.6)
+        arcade.draw_circle_filled(x, y, 2.6, color)
+    elif name == "stop":
+        arcade.draw_lbwh_rectangle_filled(x - 5, y - 5, 10, 10, color)
     elif name == "plus":
         line(-6, 0, 6, 0)
         line(0, -6, 0, 6)

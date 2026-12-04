@@ -26,6 +26,7 @@ import arcade
 from frontend.arcade import track_client
 from frontend.arcade.button_text import fit_button_text
 from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
+from frontend.arcade.driver_photos import load_driver_photos
 from frontend.arcade.race_launcher import LaunchOutcome
 from frontend.arcade.saved_tournaments import (
     HttpTournamentClient,
@@ -35,6 +36,7 @@ from frontend.arcade.saved_tournaments import (
     session_from_outcome,
 )
 from frontend.arcade.screen_chrome import content_fit, draw_card, draw_header
+from frontend.arcade.team_logos import load_team_logos
 from frontend.arcade.theme import (
     ERROR_COLOR,
     MENU_BACKGROUND_COLOR,
@@ -43,11 +45,11 @@ from frontend.arcade.theme import (
 )
 
 _MENU_BG = MENU_BACKGROUND_COLOR
-_ROW_BG = (30, 41, 53)
-_BUTTON_BG = (46, 62, 80)
+_ROW_BG = (30, 35, 46)
+_BUTTON_BG = (45, 52, 66)
 _BUTTON_HOVER = (70, 90, 115)
-_PRIMARY_BG = (190, 30, 45)
-_PRIMARY_HOVER = (225, 45, 60)
+_PRIMARY_BG = (222, 8, 30)
+_PRIMARY_HOVER = (250, 35, 55)
 _DANGER_BG = (120, 40, 50)
 _DANGER_HOVER = (160, 55, 65)
 # Canvas de design: toda a geometria da tela usa estas medidas fixas, e a janela
@@ -246,6 +248,8 @@ class SavedTournamentsView(arcade.View):
                 runner,
                 return_view=self,
                 on_done=self._show_outcome,
+                photo_loader=load_driver_photos,
+                logo_loader=load_team_logos,
                 # O grid que sera restaurado esta no registro; o grid atual do
                 # backend ainda e outro ate o restore-grid rodar.
                 grid_loader=lambda: record.get("grid"),

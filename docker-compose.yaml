@@ -49,6 +49,8 @@ services:
       LIBGL_ALWAYS_SOFTWARE: ${LIBGL_ALWAYS_SOFTWARE:-1}
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      # Fotos e logos baixados por scripts/download_media.py.
+      - ./data/media:/app/data/media:ro,Z
       - ${F1_XAUTHORITY:-/tmp/f1-sim-docker.xauth}:/tmp/f1-sim-docker.xauth:ro,Z
 
   frontend-wslg:
@@ -71,3 +73,5 @@ services:
       LIBGL_ALWAYS_SOFTWARE: ${LIBGL_ALWAYS_SOFTWARE:-1}
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      # Fotos e logos baixados por scripts/download_media.py.
+      - ./data/media:/app/data/media:ro,Z

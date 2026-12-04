@@ -50,6 +50,7 @@ from frontend.arcade.configuration_state import (
     parse_optional_seed,
 )
 from frontend.arcade.drawing import caret_visible
+from frontend.arcade.driver_photos import load_driver_photos
 from frontend.arcade.menu_decor import (
     draw_backdrop,
     draw_icon,
@@ -67,6 +68,7 @@ from frontend.arcade.race_launcher import (
     LaunchProgress,
     launch_plan,
 )
+from frontend.arcade.team_logos import load_team_logos
 from frontend.arcade.theme import (
     ACCENT_COLOR,
     ERROR_COLOR,
@@ -838,6 +840,8 @@ class ParametersView(UIView):
                 return_view=self,
                 on_done=self._open_simulated_race,
                 on_live_start=self._open_live_race,
+                photo_loader=load_driver_photos,
+                logo_loader=load_team_logos,
             )
         )
 
@@ -1299,16 +1303,16 @@ class ParametersView(UIView):
         """Draw the track-selection screen before hidden controller widgets."""
 
         arcade.draw_lbwh_rectangle_filled(0, 0, 1280, 720, MENU_BACKGROUND_COLOR)
-        arcade.draw_lbwh_rectangle_filled(0, 650, 1280, 70, (12, 17, 24))
+        arcade.draw_lbwh_rectangle_filled(0, 650, 1280, 70, (7, 8, 12))
         draw_backdrop(650)
         arcade.draw_line(0, 650, 1280, 650, (*ACCENT_COLOR, 150), 1)
         draw_sharp_image(LOGO_PATH, 34, 671, 60, 28)
         arcade.draw_line(116, 668, 116, 702, (*ACCENT_COLOR, 190), 1.5)
         self._draw_rounded_panel(
-            *RULES_PANEL_BOUNDS, 14, (19, 27, 37), PANEL_BORDER_COLOR
+            *RULES_PANEL_BOUNDS, 14, (16, 19, 26), PANEL_BORDER_COLOR
         )
         self._draw_rounded_panel(
-            *TRACK_CARD_BOUNDS, 14, (19, 27, 37), PANEL_BORDER_COLOR
+            *TRACK_CARD_BOUNDS, 14, (16, 19, 26), PANEL_BORDER_COLOR
         )
         draw_slash(66, 516)
         draw_slash(608, 516)
@@ -1864,7 +1868,7 @@ class ParametersView(UIView):
         def paint() -> None:
             self._draw_rounded_panel(left, bottom, width, height, 6, fill, border)
             if highlight is not None:
-                self._draw_rounded_rectangle(*highlight, 6, (38, 52, 70))
+                self._draw_rounded_rectangle(*highlight, 6, (38, 44, 56))
 
         def draw() -> None:
             if self._screen_camera is None:
@@ -1901,7 +1905,7 @@ class ParametersView(UIView):
             bottom - height - 2,
             width,
             height,
-            (21, 31, 42),
+            (21, 25, 34),
             PANEL_BORDER_COLOR,
             selected and (selected[0], selected[1] - 2, *selected[2:]),
         )
@@ -2036,9 +2040,9 @@ class ParametersView(UIView):
 
         left, bottom, width, height = bounds
         fill, border = (
-            ((203, 27, 43), (236, 50, 65))
+            ((222, 8, 30), (250, 35, 55))
             if primary
-            else ((26, 36, 48), PANEL_BORDER_COLOR)
+            else ((27, 31, 41), PANEL_BORDER_COLOR)
         )
         self._draw_rounded_panel(left, bottom, width, height, 9, fill, border)
         scale = self._canvas_fit().scale
@@ -2153,7 +2157,7 @@ class ParametersView(UIView):
             width,
             height,
             7,
-            (20, 30, 40),
+            (21, 25, 34),
             (111, 127, 148) if self._editing_name else PANEL_BORDER_COLOR,
         )
         self._draw_name_field(left, bottom, width, height)
@@ -2164,7 +2168,7 @@ class ParametersView(UIView):
             seed_width,
             seed_height,
             7,
-            (20, 30, 40),
+            (21, 25, 34),
             (111, 127, 148) if self._editing_seed else PANEL_BORDER_COLOR,
         )
         self._draw_name_field(
@@ -2202,7 +2206,7 @@ class ParametersView(UIView):
         ):
             left, bottom, width, height = bounds
             self._draw_rounded_panel(
-                left, bottom, width, height, 7, (21, 31, 42), PANEL_BORDER_COLOR
+                left, bottom, width, height, 7, (21, 25, 34), PANEL_BORDER_COLOR
             )
             self._native_text(
                 value,
@@ -2221,7 +2225,7 @@ class ParametersView(UIView):
         ):
             left, bottom, width, height = bounds
             self._draw_rounded_panel(
-                left, bottom, width, height, 7, (21, 31, 42), PANEL_BORDER_COLOR
+                left, bottom, width, height, 7, (21, 25, 34), PANEL_BORDER_COLOR
             )
             self._native_text(
                 label,
@@ -2248,7 +2252,7 @@ class ParametersView(UIView):
             width,
             height,
             14,
-            (191, 43, 54) if self.rules.allow_repeats else (57, 67, 81),
+            (222, 8, 30) if self.rules.allow_repeats else (57, 67, 81),
             PANEL_BORDER_COLOR,
         )
         arcade.draw_circle_filled(
@@ -2366,7 +2370,7 @@ class ParametersView(UIView):
                 width,
                 height - 2,
                 8,
-                (65, 38, 46) if selected else (24, 34, 46),
+                (62, 20, 28) if selected else (20, 24, 32),
                 PANEL_BORDER_COLOR,
             )
             if index >= len(self._selected_track_ids):

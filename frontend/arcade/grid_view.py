@@ -68,11 +68,14 @@ _ACTION_X = 40
 _ACTION_GAP = 16
 _HEADER_COLOR = (130, 140, 150)
 _NEW_SEED_W = 110
-_SELECTED_BG = (40, 56, 74)
-_BUTTON_BG = (46, 62, 80)
+# Lista suspensa de temporadas do popup de corridas: em colunas, para caberem todas.
+_SEASON_COLUMNS = 8
+_SEASON_CELL_H = 30
+_SELECTED_BG = (39, 45, 58)
+_BUTTON_BG = (45, 52, 66)
 _BUTTON_HOVER = (70, 90, 115)
-_PRIMARY_BG = (190, 30, 45)
-_PRIMARY_HOVER = (225, 45, 60)
+_PRIMARY_BG = (222, 8, 30)
+_PRIMARY_HOVER = (250, 35, 55)
 # Cor do valor pela origem: o usuario ve de onde cada numero veio.
 SOURCE_COLORS = {
     "generated": (190, 198, 210),
@@ -181,6 +184,8 @@ class GridView(arcade.View):
         self._popup_open = False
         self._popup_season: int | None = None
         self._popup_scroll = 0
+        # Lista suspensa de temporadas do popup aberta.
+        self._popup_seasons_open = False
         # Ano digitado no popup (None = nao esta digitando) e o erro da ultima tentativa.
         self._popup_year_text: str | None = None
         self._popup_year_error: str | None = None
@@ -469,23 +474,50 @@ class GridView(arcade.View):
         self._popup_scroll = 0
         self._popup_year_text = None
         self._popup_year_error = None
+        self._popup_seasons_open = False
         self._popup_open = True
 
     def _popup_layout(self) -> dict:
         width, height = DESIGN_WIDTH, DESIGN_HEIGHT
-        panel_w, panel_h = 640, 560
+        panel_w, panel_h = 640, 610
         left, bottom = (width - panel_w) / 2, (height - panel_h) / 2
+        row = bottom + panel_h - 122
         return {
             "panel": (left, bottom, panel_w, panel_h),
-            "season_prev": (left + 30, bottom + panel_h - 70, 44, 36),
-            "season_next": (left + panel_w - 74, bottom + panel_h - 70, 44, 36),
-            # Campo central: clicar nele permite digitar o ano.
-            "year": (left + panel_w / 2 - 110, bottom + panel_h - 70, 220, 36),
-            "list_top": bottom + panel_h - 110,
-            "list_bottom": bottom + 70,
+            "season_prev": (left + 30, row, 44, 40),
+            "season_next": (left + panel_w - 74, row, 44, 40),
+            # Campo central: abre a lista de temporadas.
+            "year": (left + panel_w / 2 - 120, row, 240, 40),
+            "list_top": bottom + panel_h - 162,
+            "list_bottom": bottom + 72,
             "row_h": 30,
             "close": (left + panel_w - 170, bottom + 20, 150, 36),
         }
+
+    def _season_dropdown(self) -> tuple[tuple, list[tuple[int, tuple]]]:
+        """Caixa da lista suspensa e (temporada, celula), da mais recente a mais antiga."""
+
+        layout = self._popup_layout()
+        left, _bottom, panel_w, _panel_h = layout["panel"]
+        seasons = self._popup_seasons()[::-1]
+        box_left, box_w = left + 20, panel_w - 40
+        rows = -(-len(seasons) // _SEASON_COLUMNS)
+        box_h = rows * _SEASON_CELL_H + 16
+        top = layout["year"][1] - 6
+        cell_w = (box_w - 16) / _SEASON_COLUMNS
+        cells = [
+            (
+                season,
+                (
+                    box_left + 8 + (i % _SEASON_COLUMNS) * cell_w + 2,
+                    top - 8 - (i // _SEASON_COLUMNS + 1) * _SEASON_CELL_H + 2,
+                    cell_w - 4,
+                    _SEASON_CELL_H - 4,
+                ),
+            )
+            for i, season in enumerate(seasons)
+        ]
+        return (box_left, top - box_h, box_w, box_h), cells
 
     def _popup_races(self) -> list[tuple[int, GridSource]]:
         """(indice em ``_sources``, corrida) das corridas da temporada do popup."""
@@ -511,11 +543,27 @@ class GridView(arcade.View):
 
     def _popup_click(self, x: float, y: float) -> None:
         layout = self._popup_layout()
+        if self._popup_seasons_open:
+            # Com a lista aberta o clique so escolhe uma temporada ou a fecha.
+            box, cells = self._season_dropdown()
+            for season, rect in cells:
+                if _inside(x, y, rect):
+                    self._popup_season = season
+                    self._popup_scroll = 0
+                    break
+            else:
+                if _inside(x, y, box):
+                    return
+            self._popup_seasons_open = False
+            self._popup_year_text = None
+            self._popup_year_error = None
+            return
         if _inside(x, y, layout["close"]) or not _inside(x, y, layout["panel"]):
             self._popup_open = False
             return
         if _inside(x, y, layout["year"]):
-            self._popup_year_text = ""
+            self._popup_seasons_open = True
+            self._popup_year_text = None
             self._popup_year_error = None
             return
         seasons = self._popup_seasons()
@@ -562,6 +610,7 @@ class GridView(arcade.View):
             return
         self._popup_year_text = None
         self._popup_year_error = None
+        self._popup_seasons_open = False
         self._popup_season = year
         self._popup_scroll = 0
 
@@ -570,6 +619,8 @@ class GridView(arcade.View):
             if self._popup_year_text is not None:
                 self._popup_year_text = None
                 self._popup_year_error = None
+            elif self._popup_seasons_open:
+                self._popup_seasons_open = False
             else:
                 self._popup_open = False
         elif symbol in (arcade.key.ENTER, arcade.key.NUM_ENTER):
@@ -595,7 +646,7 @@ class GridView(arcade.View):
         thumb_top = list_top - travel * min(offset, max_offset) / max_offset
         # Dentro do painel, a direita das linhas (que terminam 20 px antes da borda).
         x = left + panel_w - 14
-        draw_card(x, list_bottom, 6, rail_h, (33, 42, 53))
+        draw_card(x, list_bottom, 6, rail_h, (30, 35, 45))
         draw_card(
             x, thumb_top - thumb_h, 6, thumb_h, (111, 127, 148)
         )
@@ -612,9 +663,9 @@ class GridView(arcade.View):
             "pop:title",
             "Escolher corrida",
             left + 30,
-            bottom + panel_h - 30,
+            bottom + panel_h - 48,
             PRIMARY_TEXT_COLOR,
-            16,
+            19,
             bold=True,
         )
         seasons = self._popup_seasons()
@@ -639,14 +690,24 @@ class GridView(arcade.View):
             )
         y_left, y_bottom, y_w, y_h = layout["year"]
         typing = self._popup_year_text is not None
+        opened = typing or self._popup_seasons_open
         draw_card(y_left, y_bottom, y_w, y_h, _BUTTON_BG)
         draw_card_outline(
             y_left,
             y_bottom,
             y_w,
             y_h,
-            _PRIMARY_BG if typing else PANEL_BORDER_COLOR,
-            2 if typing else 1,
+            _PRIMARY_BG if opened else PANEL_BORDER_COLOR,
+            2 if opened else 1,
+        )
+        # Seta da lista suspensa, apontando para cima quando aberta.
+        arrow_x, arrow_y = y_left + y_w - 22, y_bottom + y_h / 2
+        tip = 4 if self._popup_seasons_open else -4
+        arcade.draw_triangle_filled(
+            arrow_x - 6, arrow_y - tip / 2,
+            arrow_x + 6, arrow_y - tip / 2,
+            arrow_x, arrow_y + tip,
+            PRIMARY_TEXT_COLOR,
         )
         year_label = (
             f"Temporada {self._popup_year_text}" if typing
@@ -661,7 +722,8 @@ class GridView(arcade.View):
             anchor_x="center",
             anchor_y="center",
         )
-        center_x, center_y = y_left + y_w / 2, y_bottom + y_h / 2
+        # Um pouco a esquerda do centro, para dar folga a seta.
+        center_x, center_y = y_left + y_w / 2 - 10, y_bottom + y_h / 2
         self._draw_label(season_label, center_x, center_y)
         # Cursor como linha logo depois do ano digitado (o texto centralizado nao treme).
         if typing and caret_visible():
@@ -671,7 +733,7 @@ class GridView(arcade.View):
             (self._popup_year_error, ERROR_COLOR)
             if self._popup_year_error
             else (
-                "Digite o ano e tecle Enter, ou use ‹ ›.",
+                "Escolha na lista, digite o ano e tecle Enter, ou use ‹ ›.",
                 _HEADER_COLOR,
             )
         )
@@ -698,7 +760,7 @@ class GridView(arcade.View):
         for index, source, (r_left, r_bottom, r_w, r_h) in rows:
             current = index == self._source_index
             draw_card(
-                r_left, r_bottom, r_w, r_h, _SELECTED_BG if current else (30, 42, 56)
+                r_left, r_bottom, r_w, r_h, _SELECTED_BG if current else (32, 37, 48)
             )
             label_text = self._text(
                 f"pop:row:{index}",
@@ -721,6 +783,28 @@ class GridView(arcade.View):
             anchor_x="center",
             anchor_y="center",
         )
+        if self._popup_seasons_open:
+            self._draw_season_dropdown()
+
+    def _draw_season_dropdown(self) -> None:
+        box, cells = self._season_dropdown()
+        draw_card(*box, (24, 28, 38))
+        draw_card_outline(*box, PANEL_BORDER_COLOR, 1)
+        for season, (c_left, c_bottom, c_w, c_h) in cells:
+            current = season == self._popup_season
+            draw_card(
+                c_left, c_bottom, c_w, c_h, _PRIMARY_BG if current else (32, 37, 48)
+            )
+            self._draw_text(
+                f"pop:year:{season}",
+                str(season),
+                c_left + c_w / 2,
+                c_bottom + c_h / 2,
+                PRIMARY_TEXT_COLOR,
+                11,
+                anchor_x="center",
+                anchor_y="center",
+            )
 
     # -- elenco: adicionar e remover pilotos ----------------------------------
 
@@ -909,7 +993,7 @@ class GridView(arcade.View):
             chosen = pair_id(entry) in picker.selected
             blocked = picker.blocked_reason(entry)
             draw_card(
-                r_left, r_bottom, r_w, r_h, _SELECTED_BG if chosen else (30, 42, 56)
+                r_left, r_bottom, r_w, r_h, _SELECTED_BG if chosen else (32, 37, 48)
             )
             label = f"{'✓ ' if chosen else ''}{entry['driver_name']} · {entry['team_name']}"
             if blocked is not None and not chosen:
@@ -1103,7 +1187,9 @@ class GridView(arcade.View):
                 self._picker.scroll = max(0, self._picker.scroll - int(scroll_y))
             return
         if self._popup_open:
-            if _inside(x, y, self._popup_layout()["panel"]):
+            if not self._popup_seasons_open and _inside(
+                x, y, self._popup_layout()["panel"]
+            ):
                 self._popup_scroll = max(0, self._popup_scroll - int(scroll_y))
             return
         if self._draft is None:
@@ -1221,7 +1307,7 @@ class GridView(arcade.View):
             layout = self._picker_layout()
             total = len(self._picker.visible())
             scroll = self._picker.scroll
-        elif self._popup_open:
+        elif self._popup_open and not self._popup_seasons_open:
             which = "popup"
             layout = self._popup_layout()
             total = len(self._popup_races())
@@ -1799,7 +1885,7 @@ class GridView(arcade.View):
         left, rail_w, thumb_w, travel, max_scroll = metrics
         thumb_x = left + travel * self._hscroll / max_scroll
         y, h = 62, 6
-        draw_card(left, y, rail_w, h, (33, 42, 53))
+        draw_card(left, y, rail_w, h, (30, 35, 45))
         draw_card(thumb_x, y, thumb_w, h, (111, 127, 148))
 
     def _panel_region(self) -> tuple[float, float]:
@@ -1853,7 +1939,7 @@ class GridView(arcade.View):
         rail_bottom, rail_top, rail_h, thumb_h, travel, max_scroll = metrics
         thumb_top = rail_top - travel * min(self._scroll, max_scroll) / max_scroll
         left, width = 6, 6
-        draw_card(left, rail_bottom, width, rail_h, (33, 42, 53))
+        draw_card(left, rail_bottom, width, rail_h, (30, 35, 45))
         draw_card(
             left, thumb_top - thumb_h, width, thumb_h, (111, 127, 148)
         )

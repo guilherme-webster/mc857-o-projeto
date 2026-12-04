@@ -91,7 +91,7 @@ class TrackGridView(arcade.View):
         self._pending.clear()
         with make_canvas_camera(self._fit(), self.window).activate():
             self._draw_header()
-            draw_rounded_rectangle(*BACK_BOUNDS, 8, (46, 62, 80))
+            draw_rounded_rectangle(*BACK_BOUNDS, 8, (45, 52, 66))
             self._text(
                 "‹  Voltar",
                 1196,
@@ -107,7 +107,7 @@ class TrackGridView(arcade.View):
             )
             # Legenda do marcador desenhado pelo proprio mapa (``TrackMap``).
             if any(m and m.assumed_width for m in self._thumbnails.maps.values()):
-                arcade.draw_circle_filled(836, 616, 6, (245, 197, 66))
+                arcade.draw_circle_filled(836, 616, 6, (245, 197, 66), num_segments=32)
                 self._text(
                     "!",
                     836,
@@ -138,7 +138,7 @@ class TrackGridView(arcade.View):
         """Mesma faixa da tela inicial: ondas, quadriculado e logo."""
 
         arcade.draw_lbwh_rectangle_filled(
-            0, _HEADER_BOTTOM, _DESIGN[0], _DESIGN[1] - _HEADER_BOTTOM, (12, 17, 24)
+            0, _HEADER_BOTTOM, _DESIGN[0], _DESIGN[1] - _HEADER_BOTTOM, (7, 8, 12)
         )
         draw_backdrop(_HEADER_BOTTOM)
         arcade.draw_line(

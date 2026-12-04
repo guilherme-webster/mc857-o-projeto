@@ -106,7 +106,7 @@ _ZOOM_MIN = 1.0
 _ZOOM_MAX = 8.0
 _ZOOM_WHEEL = 1.15
 _ZOOM_STEP = 1.25
-_BALLOON_BG = (20, 28, 38)
+_BALLOON_BG = (14, 17, 23)
 _BALLOON_H = 20
 _BALLOON_RADIUS = 6
 
@@ -192,13 +192,13 @@ _STATUS_BAND_MIN_W = 150
 # sobrar altura para a corrida. A bandeira fica dentro dele, à direita, e por
 # isso nunca cobre o título nem as informações da pista.
 _HEADER_BOTTOM = 664
-_HEADER_BG = (12, 17, 24)
+_HEADER_BG = (7, 8, 12)
 _LOGO_PATH = Path(__file__).with_name("assets") / "f1-logo.png"
 # Quadro das condições da pista, logo abaixo do cabeçalho: (base, altura).
 _INFO_BOTTOM = 628
 _INFO_HEIGHT = 28
 _INFO_RIGHT = 1260
-_CARD_BG = (19, 27, 37)
+_CARD_BG = (16, 19, 26)
 # Ícone de cada item do quadro, pela primeira palavra do texto.
 _INFO_ICONS = {
     "água": "drop",
@@ -292,7 +292,7 @@ _ROW_MIN_FONT_PT = 7
 STANDINGS_WIDTH = 405
 FUEL_STANDINGS_WIDTH = 465
 
-_ROW_HOVER = (46, 62, 80)
+_ROW_HOVER = (45, 52, 66)
 # Linha realcada do carro selecionado para o grafico de decomposicao.
 _SELECTED_ROW_COLOR = (54, 74, 96)
 # Fatias do grafico de decomposicao de velocidade (fracao de v_max).
@@ -340,7 +340,7 @@ _COMPARED = {
     "velocidade base": (True, 0),
     "aceleração base": (True, 1),
 }
-_PANEL_BG = (22, 30, 40)
+_PANEL_BG = (17, 20, 27)
 _PANEL_BORDER = (70, 84, 100)
 _PANEL_CASCADE = 24.0  # deslocamento entre paineis novos
 # Coluna dos paineis: o primeiro fica na borda direita do espaco da classificacao,
@@ -382,12 +382,12 @@ class _BreakdownPanel:
         self.driver_id = driver_id
         self.x = x
         self.y = y
-_SWITCH_BG = (26, 36, 48)
+_SWITCH_BG = (27, 31, 41)
 # Botao desabilitado (modo ao vivo): fundo quase do fundo da tela e texto apagado.
-_DISABLED_BG = (21, 29, 39)
+_DISABLED_BG = (17, 20, 27)
 _DISABLED_TEXT = (90, 98, 108)
-_PRIMARY_BG = (203, 27, 43)
-_PRIMARY_HOVER = (236, 50, 65)
+_PRIMARY_BG = (222, 8, 30)
+_PRIMARY_HOVER = (250, 35, 55)
 # Barra inferior: ordem da esquerda para a direita e largura de cada posicao.
 _BAR_ORDER = ("save", "prev", "next", "end", "results")
 _BAR_WIDTHS = {"save": 130, "prev": 130, "next": 170, "end": 130, "results": 130}
@@ -3343,7 +3343,7 @@ class TrackView(arcade.View):
         rail_bottom = rail_top - rail_h
         thumb_top = rail_top - travel * min(start, max_start) / max_start
         arcade.draw_lbwh_rectangle_filled(
-            _STANDINGS_RAIL_X, rail_bottom, _STANDINGS_RAIL_W, rail_h, (33, 42, 53)
+            _STANDINGS_RAIL_X, rail_bottom, _STANDINGS_RAIL_W, rail_h, (30, 35, 45)
         )
         arcade.draw_lbwh_rectangle_filled(
             _STANDINGS_RAIL_X, thumb_top - thumb_h, _STANDINGS_RAIL_W, thumb_h, (111, 127, 148)

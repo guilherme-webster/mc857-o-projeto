@@ -363,7 +363,7 @@ class RaceConfigurationView(arcade.View):
     def _draw_card(self, bounds: tuple[int, int, int, int], title: str) -> None:
         """Cartao com titulo, barra vermelha e divisoria, como na tela inicial."""
 
-        self._panel(bounds, (19, 27, 37), radius=CARD_RADIUS)
+        self._panel(bounds, (16, 19, 26), radius=CARD_RADIUS)
         left, bottom, width, height = bounds
         top = bottom + height
         draw_slash(left + 24, top - 30)
@@ -475,7 +475,7 @@ class RaceConfigurationView(arcade.View):
             selected = key == self._slider_tab
             self._panel(
                 bounds,
-                (65, 38, 46) if selected else (26, 36, 48),
+                (62, 20, 28) if selected else (27, 31, 41),
                 ACCENT_COLOR if selected else PANEL_BORDER_COLOR,
                 radius=BUTTON_RADIUS,
             )
@@ -564,7 +564,7 @@ class RaceConfigurationView(arcade.View):
             selected = weather == self.selected_weather
             self._panel(
                 bounds,
-                (65, 38, 46) if selected else (26, 36, 48),
+                (62, 20, 28) if selected else (27, 31, 41),
                 ACCENT_COLOR if selected else PANEL_BORDER_COLOR,
                 radius=BUTTON_RADIUS,
             )
@@ -591,7 +591,7 @@ class RaceConfigurationView(arcade.View):
             )
             self._panel(
                 bounds,
-                (26, 36, 48),
+                (27, 31, 41),
                 ACCENT_COLOR if self._weather_focused_field == field else PANEL_BORDER_COLOR,
             )
             self._text(
@@ -628,7 +628,7 @@ class RaceConfigurationView(arcade.View):
             width - 2 * inset,
             height - 2 * inset,
             (height - 2 * inset) / 2,
-            (26, 36, 48),
+            (27, 31, 41),
         )
         for weather_range in self.schedule.ranges():
             segment_left = (
@@ -1139,7 +1139,7 @@ class RaceConfigurationView(arcade.View):
     @staticmethod
     def _panel(
         bounds: tuple[int, int, int, int],
-        fill: tuple[int, ...] = (21, 31, 42),
+        fill: tuple[int, ...] = (21, 25, 34),
         border: tuple[int, ...] = PANEL_BORDER_COLOR,
         radius: float = FIELD_RADIUS,
     ) -> None:
@@ -1156,8 +1156,8 @@ class RaceConfigurationView(arcade.View):
     ) -> None:
         self._panel(
             bounds,
-            (203, 27, 43) if primary else (26, 36, 48),
-            (236, 50, 65) if primary else PANEL_BORDER_COLOR,
+            (222, 8, 30) if primary else (27, 31, 41),
+            (250, 35, 55) if primary else PANEL_BORDER_COLOR,
             radius=BUTTON_RADIUS,
         )
         self._icon_label(bounds, label, icon)

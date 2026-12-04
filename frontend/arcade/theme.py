@@ -4,14 +4,14 @@ from pathlib import Path
 
 BACKGROUND_COLOR = (0, 0, 0)
 #: Fundo das telas de menu (inicial e simulacoes salvas).
-MENU_BACKGROUND_COLOR = (16, 22, 30)
+MENU_BACKGROUND_COLOR = (10, 12, 17)
 # Fundo das previas de pista: azul-noite, na familia do fundo dos menus.
-PREVIEW_BACKGROUND_COLOR = (19, 24, 32)
-PANEL_COLOR = (24, 32, 48)
-PANEL_BORDER_COLOR = (54, 67, 89)
+PREVIEW_BACKGROUND_COLOR = (12, 14, 20)
+PANEL_COLOR = (17, 20, 28)
+PANEL_BORDER_COLOR = (42, 48, 61)
 PRIMARY_TEXT_COLOR = (244, 246, 250)
 SECONDARY_TEXT_COLOR = (165, 176, 196)
-ACCENT_COLOR = (225, 36, 54)
+ACCENT_COLOR = (240, 12, 36)
 SUCCESS_COLOR = (70, 211, 142)
 ERROR_COLOR = (255, 112, 112)
 

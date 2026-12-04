@@ -33,6 +33,8 @@ __pycache__/
 /data/geometry/
 # Saidas geradas pela simulacao (corrida/grid atuais e corridas salvas)
 /data/simulation/
+# Fotos e logos baixados por scripts/download_media.py (nao redistribuir)
+/data/media/
 
 .vscode
 *.pyc

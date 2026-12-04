@@ -1,8 +1,13 @@
 """Tela de carregamento enquanto o backend simula as etapas do plano.
 
-A esquerda mostra o grid de largada, a direita a etapa em foco (voltas, sessao,
-motor e clima por volta) com setas para as demais etapas, e embaixo o
-status da simulacao com o botao de abortar. A simulacao roda numa thread; a
+A esquerda destaca um piloto (com a posicao de largada, fixa) sobre um
+carrossel com o grid; a direita, a etapa em foco (voltas, sessao, clima e
+tracado) com setas para as demais etapas; embaixo o status da simulacao, o
+botao de assistir e o de abortar.
+
+Os retratos vem do OpenF1 (ver ``driver_photos``); sem retrato, sem rede ou sem
+``photo_loader``, fica a silhueta generica baixada junto (ou, sem o arquivo, uma
+desenhada por codigo). A simulacao roda numa thread; a
 tela so le a fila de resultados em ``on_update``, na thread do Arcade.
 
 Todo o layout usa o canvas de design de 1280x720 (o mesmo de ``grid_view.py``).
@@ -15,18 +20,27 @@ qualquer teste de area.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
 from typing import Any
 
 import arcade
+from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageStat
 
-from frontend.arcade import track_client
+from frontend.arcade import driver_photos, track_client
 from frontend.arcade.button_text import fit_button_text
 from frontend.arcade.canvas_fit import CanvasFit, make_canvas_camera
 from frontend.arcade.configuration_state import PlannedRace, SimulationPlan
+from frontend.arcade.country_flags import flag_for
 from frontend.arcade.drawing import draw_rounded_panel
-from frontend.arcade.menu_decor import draw_preview_background, draw_shadow
+from frontend.arcade.menu_decor import (
+    draw_icon,
+    draw_preview_background,
+    draw_shadow,
+    draw_sharp_image,
+    draw_slash,
+)
 from frontend.arcade.race_launcher import (
     LaunchCancelled,
     LaunchedRace,
@@ -35,10 +49,10 @@ from frontend.arcade.race_launcher import (
 )
 from frontend.arcade.screen_chrome import content_fit, draw_card, draw_header
 from frontend.arcade.theme import (
+    ACCENT_COLOR,
     ERROR_COLOR,
     MENU_BACKGROUND_COLOR,
     PANEL_BORDER_COLOR,
-    PANEL_COLOR,
     PREVIEW_BACKGROUND_COLOR,
     PRIMARY_TEXT_COLOR,
     SECONDARY_TEXT_COLOR,
@@ -52,15 +66,27 @@ from frontend.arcade.track_map import TrackMap
 DESIGN_WIDTH = 1280
 DESIGN_HEIGHT = 720
 _WEATHER_FALLBACK_COLOR = (90, 90, 90)
-_BUTTON_BG = (46, 62, 80)
-_BUTTON_HOVER = (70, 90, 115)
-_PRIMARY_BG = (190, 30, 45)
-_PRIMARY_HOVER = (225, 45, 60)
-_HEADER_COLOR = (130, 140, 150)
-_ROW_HEIGHT = 22
-# Pilotos visiveis de uma vez no grid; o restante aparece rolando a caixa.
-_MAX_VISIBLE_ROWS = 20
-_SCROLLBAR_COLOR = (33, 42, 53)
+_BUTTON_BG = (27, 31, 41)
+_BUTTON_HOVER = (45, 52, 66)
+_PRIMARY_BG = (222, 8, 30)
+_PRIMARY_HOVER = (250, 35, 55)
+_CARD_BG = (16, 19, 26)
+_TILE_BG = (27, 31, 41)
+_SELECTED_BG = (62, 20, 28)
+_TRACK_BG = (30, 35, 45)
+# Pilotos por pagina do carrossel.
+_CAROUSEL_SIZE = 5
+# Segundos sem interacao ate o destaque passar ao piloto seguinte.
+_AUTO_STEP_S = 4.0
+# Titillium Web (licenca OFL, ao lado do arquivo): a familia que a Formula 1
+# usou antes da fonte propria, que e proprietaria e nao pode ser distribuida.
+# A regular so existe para o Arcade achar a familia: ele resolve o nome sem peso
+# e, sem esse arquivo, troca pela fonte padrao antes de pedir a negrito-italico.
+_NUMBER_FONT_FILES = tuple(
+    Path(__file__).parent / "assets" / "fonts" / f"TitilliumWeb-{style}.ttf"
+    for style in ("Regular", "BoldItalic")
+)
+_NUMBER_FONT = "Titillium Web"
 
 
 def progress_text(progress: LaunchProgress) -> str:
@@ -101,6 +127,13 @@ def next_index(current: int, step: int, count: int) -> int:
     return (current + step) % count
 
 
+def short_name(name: str) -> str:
+    """"Lando Norris" vira "L. Norris"; nome de uma palavra fica como esta."""
+
+    first, _, rest = name.strip().partition(" ")
+    return f"{first[0]}. {rest.split()[-1]}" if rest else first
+
+
 def stage_state(finished: bool, buffer: Mapping[str, Any] | None) -> str:
     """Estado de uma etapa para as setas: ``"done"``, ``"running"`` ou ``"missing"``.
 
@@ -128,6 +161,8 @@ class SimulationLoadingView(arcade.View):
         grid_loader: Callable[[], Any] = track_client.fetch_current_grid,
         track_loader: Callable[[str], dict] = track_client.fetch_track,
         on_live_start: Callable[..., Any] | None = None,
+        photo_loader: Callable[[list[str]], Mapping[str, Any]] | None = None,
+        logo_loader: Callable[[list[str]], Mapping[str, Any]] | None = None,
     ) -> None:
         """``return_view`` precisa aceitar ``show_message(texto, cor)``; e a
         tela da configuracao, para onde o botao de abortar volta.
@@ -146,6 +181,9 @@ class SimulationLoadingView(arcade.View):
         """
 
         super().__init__()
+        for font_file in _NUMBER_FONT_FILES:
+            arcade.load_font(font_file)
+        self._idle_s = 0.0  # tempo desde a ultima troca de piloto
         self._plan = plan
         self._runner = runner
         self._return_view = return_view
@@ -153,6 +191,14 @@ class SimulationLoadingView(arcade.View):
         self._grid_loader = grid_loader
         self._track_loader = track_loader
         self._on_live_start = on_live_start
+        # Sem loader nao ha acesso a rede (padrao, usado pelos testes).
+        self._photo_loader = photo_loader
+        self._photos: dict[str, Any] = {}  # por nome do piloto
+        self._logo_loader = logo_loader
+        self._logos: dict[str, Any] = {}  # arquivo, por nome da equipe
+        self._logo_textures: dict[tuple, arcade.Texture | None] = {}
+        # Retratos ja recortados, por (arquivo, lado em pixels).
+        self._portraits: dict[tuple, arcade.Texture | None] = {}
         # Visualizacao ao vivo: NAO abre sozinha; so quando o usuario clica
         # "Assistir ao vivo". Ate la, a trajetoria de cada etapa fica guardada em
         # ``_live_stages`` para ser reproduzida de uma vez ao abrir.
@@ -185,9 +231,7 @@ class SimulationLoadingView(arcade.View):
         self._started = False
         self._grid: list[dict] = []
         self._grid_loaded = False
-        self._grid_scroll = 0  # indice do primeiro piloto visivel
-        # Arrasto do cursor do grid: (y do ponteiro, piloto visivel) no inicio.
-        self._grid_drag: tuple[float, float] | None = None
+        self._driver_index = 0  # piloto em destaque (indice no grid)
         self._progress = LaunchProgress("Preparando a simulação…")
         self._error: str | None = None
         self._race_index = 0
@@ -214,6 +258,16 @@ class SimulationLoadingView(arcade.View):
             except (RuntimeError, OSError, ValueError):
                 payload = None
             self._results.put(("grid", payload))
+            # Na mesma thread, depois do grid: a tela ja aparece com os nomes.
+            if not isinstance(payload, dict):
+                return
+            entries = payload.get("grid", [])
+            if self._logo_loader is not None:
+                teams = [str(e.get("team_name", "")) for e in entries]
+                self._results.put(("logos", self._logo_loader(teams)))
+            if self._photo_loader is not None:
+                names = [str(e.get("driver_name", "")) for e in entries]
+                self._results.put(("photos", self._photo_loader(names)))
 
         def run() -> None:
             def progress(item: object) -> None:
@@ -266,8 +320,10 @@ class SimulationLoadingView(arcade.View):
         Thread(target=run, name="simulation-launcher", daemon=True).start()
 
     def on_update(self, delta_time: float) -> None:
-        del delta_time
         self._pump()
+        self._idle_s += delta_time
+        if self._idle_s >= _AUTO_STEP_S:
+            self._step_driver(1)
 
     def _pump(self) -> None:
         """Drene a fila de eventos do backend e despache cada um.
@@ -287,6 +343,10 @@ class SimulationLoadingView(arcade.View):
                 self._grid_loaded = True
                 entries = payload.get("grid", []) if isinstance(payload, dict) else []
                 self._grid = list(entries)
+            elif kind == "photos":
+                self._photos = dict(payload)  # type: ignore[arg-type]
+            elif kind == "logos":
+                self._logos = dict(payload)  # type: ignore[arg-type]
             elif kind == "track":
                 circuit_id, ok, value = payload  # type: ignore[misc]
                 if ok:
@@ -562,94 +622,59 @@ class SimulationLoadingView(arcade.View):
     # -- geometria ---------------------------------------------------------------
 
     def _rects(self) -> dict[str, tuple[float, float, float, float]]:
-        width, height = DESIGN_WIDTH, DESIGN_HEIGHT
-        top, bottom = height - 110, 130
-        middle = width / 2
-        right_x = middle + 20
-        right_w = width - middle - 60
         return {
-            "grid": (40, bottom, middle - 60, top - bottom),
-            "race": (right_x, bottom, right_w, top - bottom),
-            "prev": (right_x + right_w - 120, top - 44, 34, 30),
-            "next": (right_x + right_w - 70, top - 44, 34, 30),
-            "abort": (width - 260, 40, 220, 42),
+            "driver": (40, 130, 620, 480),
+            "race": (680, 130, 560, 480),
+            "driver_prev": (54, 188, 30, 54),
+            "driver_next": (616, 188, 30, 54),
+            "prev": (1100, 566, 34, 30),
+            "next": (1188, 566, 34, 30),
+            "abort": (1020, 50, 220, 46),
             # Botao "Assistir ao vivo", a esquerda do abortar.
-            "watch": (width - 500, 40, 220, 42),
+            "watch": (806, 50, 200, 46),
         }
 
-    def _visible_rows(self) -> int:
-        """Linhas de piloto que cabem da primeira linha ate a margem inferior da caixa."""
+    def _page_start(self) -> int:
+        return self._driver_index - self._driver_index % _CAROUSEL_SIZE
 
-        panel_top, panel_bottom = DESIGN_HEIGHT - 110, 130
-        first_row_y = panel_top - 60
-        fits = int((first_row_y - panel_bottom - 20) // _ROW_HEIGHT) + 1
-        return max(1, min(_MAX_VISIBLE_ROWS, fits))
+    def _tile_rects(self) -> list[tuple[int, tuple[float, float, float, float]]]:
+        """(indice no grid, area) de cada piloto da pagina atual do carrossel."""
 
-    def _max_grid_scroll(self) -> int:
-        return max(0, len(self._grid) - self._visible_rows())
+        start = self._page_start()
+        count = min(_CAROUSEL_SIZE, len(self._grid) - start)
+        return [(start + n, (94 + n * 104, 162, 96, 108)) for n in range(count)]
 
-    @staticmethod
-    def _grid_top(rect) -> float:
-        """Y da primeira linha de pilotos dentro da caixa do grid."""
-
-        left, bottom, _w, h = rect
-        return bottom + h - 60
-
-    def _grid_bar_layout(
-        self, rect, top: float, visible: int
-    ) -> tuple[float, float, float, float, int] | None:
-        """Trilho do grid: (topo, base, altura do cursor, curso do cursor, rolagem
-        maxima). None quando todos os pilotos cabem. Desenho e arrasto usam esta conta."""
-
-        total = len(self._grid)
-        if total <= visible:
-            return None
-        _left, bottom, _width, _height = rect
-        track_top, track_bottom = top + 4, bottom + 20
-        track_h = track_top - track_bottom
-        thumb_h = max(track_h * visible / total, 24)
-        return track_top, track_bottom, thumb_h, track_h - thumb_h, total - visible
-
-    def _start_grid_drag(self, x: float, y: float) -> bool:
-        """Inicia o arrasto se o clique cair no trilho do grid (ponteiro em design)."""
-
-        rect = self._rects()["grid"]
-        layout = self._grid_bar_layout(rect, self._grid_top(rect), self._visible_rows())
-        if layout is None:
-            return False
-        track_top, track_bottom = layout[0], layout[1]
-        left, _bottom, width, _height = rect
-        # Trilho de 4 px em left + width - 12; a faixa de clique aceita 4 px de folga.
-        track_x = left + width - 12
-        if not (track_x - 4 <= x <= track_x + 8 and track_bottom <= y <= track_top):
-            return False
-        self._grid_drag = (y, self._grid_scroll)
-        return True
+    def _step_driver(self, step: int) -> None:
+        self._idle_s = 0.0
+        if self._grid:
+            self._driver_index = next_index(self._driver_index, step, len(self._grid))
 
     # -- eventos -----------------------------------------------------------------
 
     def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> None:
         x, y = self._logical_pointer(x, y)
+        rects = self._rects()
         self._hover = next(
-            (key for key in ("watch", "abort", "prev", "next")
-             if _inside(x, y, self._rects()[key])),
+            (
+                key
+                for key in (
+                    "watch", "abort", "prev", "next", "driver_prev", "driver_next"
+                )
+                if _inside(x, y, rects[key])
+            ),
             None,
         )
 
-    def on_mouse_scroll(self, x: int, y: int, scroll_x: float, scroll_y: float) -> None:
-        """Roda do mouse sobre a caixa do grid rola uma linha por passo."""
+    def on_mouse_scroll(self, x: int, y: int, scroll_x: int, scroll_y: int) -> None:
+        """Roda do mouse sobre o cartao do piloto passa de um em um."""
 
         x, y = self._logical_pointer(x, y)
-        if not self._grid or not _inside(x, y, self._rects()["grid"]):
-            return
-        step = -1 if scroll_y > 0 else 1 if scroll_y < 0 else 0
-        self._grid_scroll = min(max(self._grid_scroll + step, 0), self._max_grid_scroll())
+        if scroll_y and _inside(x, y, self._rects()["driver"]):
+            self._step_driver(-1 if scroll_y > 0 else 1)
 
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
         x, y = self._logical_pointer(x, y)
         if button != arcade.MOUSE_BUTTON_LEFT:
-            return
-        if self._start_grid_drag(x, y):
             return
         rects = self._rects()
         if self._can_watch() and _inside(x, y, rects["watch"]):
@@ -658,28 +683,20 @@ class SimulationLoadingView(arcade.View):
         if _inside(x, y, rects["abort"]):
             self.abort()
             return
-        if len(self._plan.races) > 1:
+        for index, rect in self._tile_rects():
+            if _inside(x, y, rect):
+                self._driver_index = index
+                self._idle_s = 0.0
+                return
+        if _inside(x, y, rects["driver_prev"]):
+            self._step_driver(-1)
+        elif _inside(x, y, rects["driver_next"]):
+            self._step_driver(1)
+        elif len(self._plan.races) > 1:
             if _inside(x, y, rects["prev"]):
                 self._step_race(-1)
             elif _inside(x, y, rects["next"]):
                 self._step_race(1)
-
-    def on_mouse_drag(self, x: int, y: int, dx: int, dy: int, buttons: int, modifiers: int) -> None:
-        if self._grid_drag is None:
-            return
-        _x, y = self._logical_pointer(x, y)
-        rect = self._rects()["grid"]
-        layout = self._grid_bar_layout(rect, self._grid_top(rect), self._visible_rows())
-        if layout is None or layout[3] <= 0:
-            return
-        travel, max_scroll = layout[3], layout[4]
-        start, start_scroll = self._grid_drag
-        # Arrastar o cursor para baixo (y decrescendo) rola o grid para baixo.
-        self._grid_scroll = round(start_scroll - (y - start) * max_scroll / travel)
-        self._grid_scroll = min(max(0, self._grid_scroll), self._max_grid_scroll())
-
-    def on_mouse_release(self, x: int, y: int, button: int, modifiers: int) -> None:
-        self._grid_drag = None
 
     def on_key_press(self, symbol: int, modifiers: int) -> None:
         if symbol == arcade.key.LEFT:
@@ -799,7 +816,6 @@ class SimulationLoadingView(arcade.View):
 
     def on_draw(self) -> None:
         self.clear(color=MENU_BACKGROUND_COLOR)
-        width, height = DESIGN_WIDTH, DESIGN_HEIGHT
         rects = self._rects()
         title = (
             "Simulando o torneio" if len(self._plan.races) > 1 else "Simulando a corrida"
@@ -808,28 +824,13 @@ class SimulationLoadingView(arcade.View):
         # volta para a camera padrao da janela e depois restaura a de design.
         with self._canvas_camera().activate():
             draw_header(self.window, 30)
+            self._draw_text("title", title, 56, 660, PRIMARY_TEXT_COLOR, 26, bold=True)
             self._draw_text(
-                "title", title, 56, height - 60, PRIMARY_TEXT_COLOR, 26, bold=True
+                "subtitle", self._plan.rules.name, 56, 630, SECONDARY_TEXT_COLOR, 12
             )
-            self._draw_text(
-                "subtitle", self._plan.rules.name, 56, height - 90, SECONDARY_TEXT_COLOR, 12
-            )
-            self._draw_grid(rects["grid"])
+            self._draw_driver(rects["driver"])
             self._draw_race(rects["race"])
-            self._draw_status(width, rects)
-            self._draw_loading_bar(width)
-
-    def _draw_loading_bar(self, width: float) -> None:
-        """Barra fina logo abaixo do status, com o progresso do plano."""
-
-        left, bottom, height = 40, 60, 8
-        # Termina 20 px antes do botao "Assistir ao vivo" (x = width - 500), para nao cobri-lo.
-        bar_w = width - 560
-        draw_card(left, bottom, bar_w, height, (33, 42, 53))
-        fill = ERROR_COLOR if self._error is not None else PRIMARY_TEXT_COLOR
-        fraction = progress_fraction(self._progress)
-        if fraction > 0:
-            draw_card(left, bottom, bar_w * fraction, height, fill)
+            self._draw_status(rects)
 
     def _preview_for(self, circuit_id: str, bounds: tuple) -> tuple[
         TrackMap | None, str | None
@@ -856,7 +857,7 @@ class SimulationLoadingView(arcade.View):
         """Mesmo desenho da tela de configuracao, com o comprimento da volta."""
 
         geometry, error = self._preview_for(race.circuit_id, (x, bottom, w, h))
-        _rounded(x, bottom, w, h, PREVIEW_BACKGROUND_COLOR, PANEL_BORDER_COLOR, radius=7)
+        _rounded(x, bottom, w, h, PREVIEW_BACKGROUND_COLOR, PANEL_BORDER_COLOR, radius=8)
         draw_preview_background(x, bottom, w, h)
         if geometry is None:
             message = error or "Carregando geometria…"
@@ -875,205 +876,383 @@ class SimulationLoadingView(arcade.View):
             return
         geometry.draw()
         length = f"{geometry.lap_length_m / 1000:.3f}".replace(".", ",")
+        draw_icon("gauge", x + 8, bottom - 18, SECONDARY_TEXT_COLOR)
         self._draw_text(
             "preview-length",
             f"Comprimento da volta: {length} km",
-            x,
-            bottom + h + 6,
+            x + 22,
+            bottom - 18,
             PRIMARY_TEXT_COLOR,
             11,
+            anchor_y="center",
         )
 
-    def _panel(self, rect, title: str, key: str, fill=None) -> None:
+    # -- piloto em destaque ------------------------------------------------------
+
+    def _driver_color(self, index: int) -> tuple:
+        """Mesma cor que o carro tera na tela da corrida (ordem do grid)."""
+
+        from frontend.arcade.track_view import _PALETTE
+
+        return _PALETTE[index % len(_PALETTE)]
+
+    def _bust(self, path, side: int) -> arcade.Texture | None:
+        """Busto inteiro com ``side`` px; ``None`` se ilegivel."""
+
+        key = (str(path), side, "bust")
+        if key not in self._portraits:
+            try:
+                self._portraits[key] = _bust_texture(path, side)
+            except (OSError, ValueError):
+                self._portraits[key] = None
+        return self._portraits[key]
+
+    def _draw_bust(self, name: str, left: float, bottom: float, side: float) -> None:
+        """Busto recortado de ``name``, ou a silhueta cinza se nao houver foto."""
+
+        pixels = self._canvas_fit().scale * self.window.get_pixel_ratio()
+        size = max(1, round(side * pixels))
+        photo = self._photos.get(name)
+        texture = self._bust(photo.path, size) if photo else None
+        if texture is None:
+            generic = driver_photos.media_dir() / driver_photos.SILHOUETTE_FILE
+            texture = self._bust(generic, size) if generic.is_file() else None
+        if texture is None:
+            texture = self._bust(None, size)
+        arcade.draw_texture_rect(texture, arcade.LBWH(left, bottom, side, side))
+
+    def _draw_logo(
+        self, team: str, rect, alpha: int = 255, align_left: bool = False
+    ) -> bool:
+        """Logo da equipe em ``rect``; ``False`` se nao houver.
+
+        Centrado, ou encostado a esquerda com ``align_left``, para que os logos
+        estreitos do fundo nao fiquem atras da cabeca.
+        """
+
+        path = self._logos.get(team)
+        if path is None:
+            return False
+        left, bottom, width, height = rect
+        pixels = self._canvas_fit().scale * self.window.get_pixel_ratio()
+        box = (max(1, round(width * pixels)), max(1, round(height * pixels)))
+        key = (str(path), box)
+        if key not in self._logo_textures:
+            try:
+                self._logo_textures[key] = _logo_texture(path, box)
+            except (OSError, ValueError):
+                self._logo_textures[key] = None
+        texture = self._logo_textures[key]
+        if texture is None:
+            return False
+        w, h = texture.width / pixels, texture.height / pixels
+        x = left if align_left else left + (width - w) / 2
+        y = bottom + (height - h) / 2
+        arcade.draw_texture_rect(texture, arcade.LBWH(x, y, w, h), alpha=alpha)
+        return True
+
+    def _draw_driver(self, rect) -> None:
         left, bottom, w, h = rect
-        _rounded(left, bottom, w, h, PANEL_COLOR if fill is None else fill, PANEL_BORDER_COLOR, radius=8)
-        self._draw_text(
-            key, title, left + 20, bottom + h - 30, _HEADER_COLOR, 11, bold=True
-        )
-
-    def _draw_grid(self, rect) -> None:
-        left, _bottom, _w, _h = rect
-        self._panel(rect, "GRID DE LARGADA", "grid-title")
-        top = self._grid_top(rect)
-        if not self._grid_loaded:
-            message = "Carregando o grid…"
-        elif not self._grid:
-            message = "Sem grid no backend: ele será montado ao iniciar."
-        else:
-            message = None
-        if message is not None:
-            self._draw_text("grid-message", message, left + 20, top, SECONDARY_TEXT_COLOR, 12)
-            return
-        visible = self._visible_rows()
-        self._grid_scroll = min(self._grid_scroll, self._max_grid_scroll())
-        start = self._grid_scroll
-        for offset, entry in enumerate(self._grid[start : start + visible]):
-            index = start + offset
-            y = top - offset * _ROW_HEIGHT
-            self._draw_text(f"grid-p:{index}", str(index + 1), left + 20, y, PRIMARY_TEXT_COLOR, 10)
+        _rounded(left, bottom, w, h, _CARD_BG, radius=14)
+        if not self._grid:
+            message = (
+                "Sem grid no backend: ele será montado ao iniciar."
+                if self._grid_loaded
+                else "Carregando o grid…"
+            )
             self._draw_text(
-                f"grid-n:{index}",
-                str(entry.get("driver_name", ""))[:24],
-                left + 60,
-                y,
-                (255, 255, 255),
+                "grid-message",
+                message,
+                left + w / 2,
+                bottom + h / 2,
+                SECONDARY_TEXT_COLOR,
                 12,
+                anchor_x="center",
+                anchor_y="center",
             )
-            self._draw_text(
-                f"grid-t:{index}",
-                str(entry.get("team_name", ""))[:22],
-                left + 300,
-                y,
-                (255, 255, 255),
-                10,
-            )
-        self._draw_grid_scrollbar(rect, top, visible)
-
-    def _draw_grid_scrollbar(self, rect, top: float, visible: int) -> None:
-        """Trilho e cursor a direita da caixa; so aparece se houver pilotos ocultos."""
-
-        layout = self._grid_bar_layout(rect, top, visible)
-        if layout is None:
             return
-        track_top, track_bottom, thumb_h, travel, max_scroll = layout
-        left, _bottom, width, _height = rect
-        track_x = left + width - 12
-        draw_card(
-            track_x, track_bottom, 4, track_top - track_bottom, _SCROLLBAR_COLOR
+        self._driver_index = min(self._driver_index, len(self._grid) - 1)
+        entry = self._grid[self._driver_index]
+        color = self._driver_color(self._driver_index)
+        # O grid ja vem na ordem de largada.
+        position = self._driver_index + 1
+        name = str(entry.get("driver_name", ""))
+        team_name = str(entry.get("team_name", ""))
+        # Marca d'agua translucida no canto superior esquerdo, atras da cabeca.
+        self._draw_logo(
+            team_name, (46, 462, 196, 140), alpha=130, align_left=True
         )
-        thumb_top = track_top - travel * self._grid_scroll / max_scroll
-        draw_card(
-            track_x, thumb_top - thumb_h, 4, thumb_h, SECONDARY_TEXT_COLOR
+        self._draw_bust(name, 62, 286, 290)
+        if name in self._photos:
+            # Credito da fonte, sob a foto.
+            self._draw_text(
+                "photo-credit",
+                self._photos[name].credit,
+                207,
+                283,
+                SECONDARY_TEXT_COLOR,
+                7.5,
+                width=270,
+                multiline=True,
+                align="center",
+                anchor_x="center",
+                anchor_y="top",
+            )
+
+        info_x, info_w = 336, 300
+        if self._draw_logo(team_name, (info_x, 542, 52, 32)):
+            text_x = info_x + 62
+        else:
+            draw_card(info_x, 546, 6, 24, color)
+            text_x = info_x + 16
+        team = self._text(
+            "driver-team",
+            str(entry.get("team_name", "")).upper(),
+            PRIMARY_TEXT_COLOR,
+            13,
+            bold=True,
+            anchor_y="center",
         )
+        self._fit_label(team, info_x + info_w - text_x, 13)
+        self._draw_label(team, text_x, 558)
+        first, _, rest = str(entry.get("driver_name", "")).partition(" ")
+        for key, value, y in (("driver-first", first, 500), ("driver-last", rest, 460)):
+            text = self._text(key, value, PRIMARY_TEXT_COLOR, 29, bold=True)
+            self._fit_label(text, info_w, 29)
+            self._draw_label(text, info_x, y)
+        arcade.draw_line(info_x, 436, info_x + info_w, 436, PANEL_BORDER_COLOR, 1)
+        self._draw_text(
+            "driver-position-label",
+            "Posição de largada",
+            info_x,
+            408,
+            SECONDARY_TEXT_COLOR,
+            13,
+        )
+        self._draw_text(
+            "driver-position",
+            f"{position}º",
+            info_x,
+            336,
+            ACCENT_COLOR,
+            62,
+            bold=True,
+            italic=True,
+            font_name=_NUMBER_FONT,
+        )
+        self._draw_carousel()
+
+    def _draw_carousel(self) -> None:
+        rects = self._rects()
+        for index, (x, y, w, h) in self._tile_rects():
+            entry = self._grid[index]
+            selected = index == self._driver_index
+            _rounded(
+                x, y, w, h,
+                _SELECTED_BG if selected else _TILE_BG,
+                ACCENT_COLOR if selected else PANEL_BORDER_COLOR,
+                radius=10,
+            )
+            tile_name = str(entry.get("driver_name", ""))
+            self._draw_logo(
+                str(entry.get("team_name", "")), (x + w - 38, y + h - 29, 34, 24)
+            )
+            self._draw_bust(tile_name, x + 2, y + 29, 72)
+            self._draw_text(
+                f"tile-p:{index % _CAROUSEL_SIZE}",
+                f"{index + 1}º",
+                x + 7,
+                y + h - 15,
+                SECONDARY_TEXT_COLOR,
+                11,
+                bold=True,
+                italic=True,
+                font_name=_NUMBER_FONT,
+                anchor_y="center",
+            )
+            name = self._text(
+                f"tile-n:{index % _CAROUSEL_SIZE}",
+                short_name(str(entry.get("driver_name", ""))),
+                PRIMARY_TEXT_COLOR,
+                10,
+                anchor_x="center",
+                anchor_y="center",
+            )
+            self._fit_label(name, w - 10, 10)
+            self._draw_label(name, x + w / 2, y + 16)
+        for key, symbol in (("driver_prev", "‹"), ("driver_next", "›")):
+            self._draw_arrow(key, symbol, rects[key])
+        pages = (len(self._grid) + _CAROUSEL_SIZE - 1) // _CAROUSEL_SIZE
+        current = self._page_start() // _CAROUSEL_SIZE
+        left = 350 - (pages - 1) * 9
+        for page in range(pages):
+            arcade.draw_circle_filled(
+                left + page * 18,
+                146,
+                4,
+                ACCENT_COLOR if page == current else _BUTTON_HOVER,
+                num_segments=24,
+            )
+
+    def _draw_arrow(self, key: str, symbol: str, rect) -> None:
+        left, bottom, w, h = rect
+        _rounded(
+            left, bottom, w, h,
+            _BUTTON_HOVER if self._hover == key else _BUTTON_BG,
+            radius=8,
+        )
+        self._draw_text(
+            f"arrow-{key}",
+            symbol,
+            left + w / 2,
+            bottom + h / 2,
+            PRIMARY_TEXT_COLOR,
+            18,
+            anchor_x="center",
+            anchor_y="center",
+        )
+
+    # -- etapa em foco -----------------------------------------------------------
 
     def _draw_race(self, rect) -> None:
         left, bottom, w, h = rect
-        self._panel(rect, "ETAPA EM FOCO", "race-title")
+        _rounded(left, bottom, w, h, _CARD_BG, radius=14)
         race = self._plan.races[self._race_index]
         config = race.configuration
         session = race.session
         laps = config.laps
         first = session.first_lap if session else 1
         last = session.last_lap if session else laps
-        top = bottom + h - 60
-        lines = (
-            (race.name, 18, True),
-            (f"{laps} voltas", 13, False),
-            (f"Voltas {first}–{last}", 12, False),
+        draw_slash(700, 574)
+        self._draw_text(
+            "race-title", "ETAPA EM FOCO", 724, 584, ACCENT_COLOR, 10, bold=True
         )
-        for index, (text, size, bold) in enumerate(lines):
-            self._draw_text(
-                f"race-line:{index}",
-                text,
-                left + 20,
-                top - index * 28,
-                PRIMARY_TEXT_COLOR,
-                size,
-                bold=bold,
+        several = len(self._plan.races) > 1
+        name = self._text("race-name", race.name, PRIMARY_TEXT_COLOR, 19, bold=True)
+        flag = flag_for(race.circuit_id, 22)
+        reserved = flag[1] + 12 if flag else 0
+        self._fit_label(name, (352 if several else 496) - reserved, 19)
+        self._draw_label(name, 724, 558)
+        if flag:
+            path, flag_w = flag
+            draw_sharp_image(
+                path, 724 + name.content_width / self._canvas_fit().scale + 12, 556, flag_w, 22
             )
-        # Abaixo do resumo (3 linhas, a ultima na base top-56): prévia da pista a
-        # esquerda e clima a direita. Sem a linha "Largada", a prévia sobe.
-        body_top = top - 96
-        body_bottom = bottom + 20
-        column_w = min(220, (w - 40) // 2)
-        column_left = left + w - 20 - column_w
-        self._draw_weather(column_left, body_top, column_w, body_top - body_bottom, config)
-        preview_w = column_left - 20 - (left + 20)
-        # 24 px acima da prévia ficam para o rótulo do comprimento.
-        preview_height = body_top - 24 - body_bottom
-        if preview_height >= 120 and preview_w >= 120:
-            self._draw_track_preview(race, left + 20, body_bottom, preview_w, preview_height)
-        if len(self._plan.races) > 1:
-            self._draw_stepper(rect)
 
-    def _draw_weather(self, x: float, top: float, column_w: float, height: float, config) -> None:
-        """Barra vertical do clima (volta 1 no topo) com o resumo ao lado."""
-
-        self._draw_text("weather-title", "Clima por volta", x, top, SECONDARY_TEXT_COLOR, 11)
         schedule = config.weather_schedule
-        total = schedule.total_laps
-        bar_w = 26
-        bar_top = top - 26
-        bar_h = height - 26
-        draw_card(x, bar_top - bar_h, bar_w, bar_h, (33, 42, 53))
-        for weather_range in schedule.ranges():
-            span = (weather_range.end_lap - weather_range.start_lap + 1) / total * bar_h
-            segment_top = bar_top - (weather_range.start_lap - 1) / total * bar_h
-            color = WEATHER_TIMELINE_COLORS.get(weather_range.weather, _WEATHER_FALLBACK_COLOR)
-            draw_card(x, segment_top - span, bar_w, span, color)
-        self._draw_text(
-            "weather-summary",
-            schedule.compact_summary(),
-            x + bar_w + 14,
-            bar_top,
-            SECONDARY_TEXT_COLOR,
-            10,
-            width=column_w - bar_w - 14,
-            multiline=True,
+        ranges = schedule.ranges()
+        weather = ranges[0].weather if len(ranges) == 1 else "variável"
+        stats = (
+            ("flag", f"{laps} voltas"),
+            ("repeat", f"Voltas {first}–{last}"),
+            ("sun" if weather == "Seco" else "rain", f"Clima: {weather}"),
         )
-
-    def _draw_stepper(self, rect) -> None:
-        rects = self._rects()
-        count = len(self._plan.races)
-        self._draw_text(
-            "stepper-count",
-            f"{self._race_index + 1} / {count}",
-            rect[0] + rect[2] - 170,
-            rect[1] + rect[3] - 29,
-            SECONDARY_TEXT_COLOR,
-            11,
-            anchor_y="center",
-        )
-        for key, symbol in (("prev", "‹"), ("next", "›")):
-            left, bottom, w, h = rects[key]
-            hover = self._hover == key
-            _rounded(
-                left, bottom, w, h, _BUTTON_HOVER if hover else _BUTTON_BG, radius=6
-            )
+        for index, (icon, value) in enumerate(stats):
+            x = 708 + index * 174
+            draw_icon(icon, x, 522, SECONDARY_TEXT_COLOR)
             self._draw_text(
-                f"stepper-{key}",
-                symbol,
-                left + w / 2,
-                bottom + h / 2,
+                f"race-stat:{index}",
+                value,
+                x + 18,
+                522,
                 PRIMARY_TEXT_COLOR,
-                16,
-                anchor_x="center",
+                11,
                 anchor_y="center",
             )
+            if index:
+                arcade.draw_line(x - 20, 506, x - 20, 538, PANEL_BORDER_COLOR, 1)
+        # Faixa do clima por volta, da primeira (esquerda) a ultima.
+        for weather_range in ranges:
+            start = (weather_range.start_lap - 1) / schedule.total_laps * 520
+            span = (
+                (weather_range.end_lap - weather_range.start_lap + 1)
+                / schedule.total_laps
+                * 520
+            )
+            arcade.draw_lbwh_rectangle_filled(
+                700 + start,
+                492,
+                span,
+                4,
+                WEATHER_TIMELINE_COLORS.get(
+                    weather_range.weather, _WEATHER_FALLBACK_COLOR
+                ),
+            )
+        self._draw_track_preview(race, 700, 170, 520, 310)
+        if several:
+            self._draw_stepper()
 
-    def _draw_status(self, width: float, rects) -> None:
-        status_color = ERROR_COLOR if self._error is not None else PRIMARY_TEXT_COLOR
+    def _draw_stepper(self) -> None:
+        rects = self._rects()
         self._draw_text(
-            "status",
-            progress_text(self._progress),
-            40,
-            90,
-            status_color,
-            14,
-            width=width - 340,
-            multiline=True,
-        )
-        left, bottom, w, h = rects["abort"]
-        hover = self._hover == "abort"
-        background = (
-            _PRIMARY_HOVER if hover else _PRIMARY_BG
-        ) if self._error is None else (_BUTTON_HOVER if hover else _BUTTON_BG)
-        _rounded(left, bottom, w, h, background, radius=6)
-        label = (
-            "Abortar simulação" if self._error is None else "Voltar à configuração"
-        )
-        text = self._text(
-            "abort-label",
-            label,
-            PRIMARY_TEXT_COLOR,
-            13,
-            bold=True,
+            "stepper-count",
+            f"{self._race_index + 1} / {len(self._plan.races)}",
+            1161,
+            581,
+            SECONDARY_TEXT_COLOR,
+            11,
             anchor_x="center",
             anchor_y="center",
         )
-        self._fit_label(text, w - 16, 13)
-        self._draw_label(text, left + w / 2, bottom + h / 2)
+        self._draw_arrow("prev", "‹", rects["prev"])
+        self._draw_arrow("next", "›", rects["next"])
+
+    # -- rodape ------------------------------------------------------------------
+
+    def _draw_status(self, rects) -> None:
+        failed = self._error is not None
+        status_color = ERROR_COLOR if failed else PRIMARY_TEXT_COLOR
+        arcade.draw_line(40, 114, 1240, 114, PANEL_BORDER_COLOR, 1)
+        draw_icon("flag", 50, 90, status_color)
+        self._draw_text(
+            "status",
+            progress_text(self._progress),
+            68,
+            90,
+            status_color,
+            12,
+            width=700,
+            multiline=True,
+            anchor_y="center",
+        )
+        fraction = progress_fraction(self._progress)
+        fill = ERROR_COLOR if failed else ACCENT_COLOR
+        draw_card(40, 60, 730, 6, _TRACK_BG)
+        if fraction > 0:
+            draw_card(40, 60, 730 * fraction, 6, fill)
+        arcade.draw_circle_filled(
+            40 + 730 * fraction, 63, 8, PRIMARY_TEXT_COLOR, num_segments=48
+        )
+        self._draw_action(
+            "abort",
+            rects["abort"],
+            "Voltar à configuração" if failed else "Abortar simulação",
+            _BUTTON_HOVER if self._hover == "abort" else _BUTTON_BG
+            if failed
+            else _PRIMARY_HOVER if self._hover == "abort" else _PRIMARY_BG,
+            None if failed else "stop",
+        )
         self._draw_watch_button(rects)
+
+    def _draw_action(
+        self, key: str, rect, label: str, background, icon: str | None,
+        color=PRIMARY_TEXT_COLOR,
+    ) -> None:
+        """Botao do rodape, com o par icone e texto centralizado."""
+
+        left, bottom, w, h = rect
+        _rounded(left, bottom, w, h, background, radius=10)
+        text = self._text(
+            f"{key}-label", label, color, 12, bold=True, anchor_y="center"
+        )
+        self._fit_label(text, w - (46 if icon else 20), 12)
+        self._apply_label_size(text)
+        width = text.content_width / self._canvas_fit().scale
+        x = left + (w - width - (24 if icon else 0)) / 2
+        if icon:
+            draw_icon(icon, x + 7, bottom + h / 2, color)
+            x += 24
+        self._draw_label(text, x, bottom + h / 2)
 
     def _draw_watch_button(self, rects) -> None:
         """Botao "Assistir ao vivo": leva a visualizacao de fundo sob demanda.
@@ -1086,29 +1265,106 @@ class SimulationLoadingView(arcade.View):
 
         if self._on_live_start is None or self._error is not None:
             return
-        left, bottom, w, h = rects["watch"]
         ready = self._can_watch()
-        hover = self._hover == "watch" and ready
-        if not ready:
-            background = _BUTTON_BG
-            text_color = SECONDARY_TEXT_COLOR
-            label = "Preparando visualização…"
-        else:
-            background = _BUTTON_HOVER if hover else _BUTTON_BG
-            text_color = PRIMARY_TEXT_COLOR
-            label = "Assistir ao vivo"
-        _rounded(left, bottom, w, h, background, radius=6)
-        text = self._text(
-            "watch-label",
-            label,
-            text_color,
-            13,
-            bold=True,
-            anchor_x="center",
-            anchor_y="center",
+        self._draw_action(
+            "watch",
+            rects["watch"],
+            "Assistir ao vivo" if ready else "Preparando visualização…",
+            _BUTTON_HOVER if ready and self._hover == "watch" else _BUTTON_BG,
+            "eye" if ready else None,
+            PRIMARY_TEXT_COLOR if ready else SECONDARY_TEXT_COLOR,
         )
-        self._fit_label(text, w - 16, 13)
-        self._draw_label(text, left + w / 2, bottom + h / 2)
+
+
+def _logo_texture(path, box: tuple[int, int]) -> arcade.Texture:
+    """Logo ajustado a ``box`` px e adaptado ao fundo escuro da tela.
+
+    Fundo solido (os quatro cantos iguais e quase opacos) vira transparente, as
+    sobras sao aparadas. Um desenho quase todo escuro e clareado; os demais ficam
+    com as cores originais (o cavalo da Ferrari continua preto no escudo).
+    """
+
+    with Image.open(path) as source:
+        image = source.convert("RGBA")
+    width, height = image.size
+    corners = [
+        image.getpixel(point)
+        for point in ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1))
+    ]
+    corner = corners[0]
+    # Tolerancia: em JPEG os cantos do mesmo fundo variam alguns tons.
+    solid = all(
+        c[3] > 200 and max(abs(a - b) for a, b in zip(c[:3], corner[:3])) < 12
+        for c in corners
+    )
+    # Desenho feito para fundo claro: todo o escuro dele precisa ser clareado.
+    for_light_background = solid and min(corner[:3]) > 220
+    if solid:
+        difference = ImageChops.difference(
+            image.convert("RGB"), Image.new("RGB", image.size, corner[:3])
+        ).convert("L")
+        mask = difference.point(lambda v: 0 if v < 16 else 255)
+        image.putalpha(ImageChops.multiply(image.getchannel("A"), mask))
+    image = image.crop(image.getbbox())
+    # contain tambem amplia: origens pequenas (McLaren) preenchem a area.
+    image = ImageOps.contain(image, box, Image.Resampling.LANCZOS)
+    # Escuro pelo canal mais claro: vermelho puro tem pouca luminancia, mas
+    # aparece bem no fundo e nao deve virar branco.
+    red, green, blue = image.convert("RGB").split()
+    brightest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    shadows = brightest.point(lambda v: 255 if v < 90 else 0)
+    opaque = image.getchannel("A").point(lambda a: 255 if a > 128 else 0)
+    # Fracao escura entre os pixels visiveis.
+    mostly_dark = ImageStat.Stat(shadows, opaque).mean[0] / 255 >= 0.7
+    if not (mostly_dark or for_light_background):
+        return arcade.Texture(image, hash=f"logo:{path}:{box}")
+    light = Image.new("RGBA", image.size, (232, 235, 242, 255))
+    light.putalpha(image.getchannel("A"))
+    image.paste(light, mask=shadows)
+    return arcade.Texture(image, hash=f"logo:{path}:{box}")
+
+
+def _silhouette(side: int) -> Image.Image:
+    """Cabeca, pescoco e ombros cinza, no enquadramento dos retratos."""
+
+    big = side * 3  # superamostrado, para a borda nao serrilhar
+    image = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    gray = (148, 148, 152, 255)
+
+    def box(*fractions: float) -> list[float]:
+        return [value * big for value in fractions]
+
+    draw.ellipse(box(0.33, 0.08, 0.67, 0.52), fill=gray)  # cabeca
+    draw.rectangle(box(0.40, 0.40, 0.60, 0.66), fill=gray)  # pescoco
+    draw.polygon(
+        [
+            (x * big, y * big)
+            for x, y in ((0.40, 0.58), (0.60, 0.58), (0.80, 0.70), (0.20, 0.70))
+        ],
+        fill=gray,
+    )
+    draw.rounded_rectangle(box(0.07, 0.66, 0.93, 1.3), radius=big * 0.2, fill=gray)
+    return image.resize((side, side), Image.Resampling.LANCZOS)
+
+
+def _bust_texture(path, side: int) -> arcade.Texture:
+    """Retrato (``path`` ``None``: silhueta) com a base esmaecida."""
+
+    if path is None:
+        image = _silhouette(side)
+    else:
+        with Image.open(path) as source:
+            image = ImageOps.fit(
+                source.convert("RGBA"), (side, side), Image.Resampling.LANCZOS
+            )
+    fade = max(1, side // 6)
+    # linear_gradient vai de 0 (topo) a 255; invertido, some na base.
+    ramp = ImageOps.flip(Image.linear_gradient("L")).resize((side, fade))
+    alpha = Image.new("L", (side, side), 255)
+    alpha.paste(ramp, (0, side - fade))
+    image.putalpha(ImageChops.multiply(image.getchannel("A"), alpha))
+    return arcade.Texture(image, hash=f"bust:{path}:{side}")
 
 
 def _rounded(
