@@ -1287,11 +1287,12 @@ class ParametersView(UIView):
         """
 
         fit = self._canvas_fit()
-        ratio = self.window.get_pixel_ratio()
+        # Unidades da janela: o setter ``ctx.scissor`` do Arcade ja multiplica pelo
+        # fator do monitor. Multiplicar aqui tambem aplicava a escala duas vezes.
         x0, y0 = fit.to_window(left, bottom)
         x1, y1 = fit.to_window(left + width, bottom + height)
-        x0, y0 = int(x0 * ratio), int(y0 * ratio)
-        x1, y1 = int(x1 * ratio), int(y1 * ratio)
+        x0, y0 = int(x0), int(y0)
+        x1, y1 = int(x1), int(y1)
         if previous is not None:
             prev_x, prev_y, prev_w, prev_h = previous
             x0, y0 = max(x0, prev_x), max(y0, prev_y)
@@ -2615,16 +2616,18 @@ def create_parameters_window() -> arcade.Window:
     """
 
     layout = build_initial_configuration_layout()
-    window = arcade.Window(
-        *initial_window_size(TOURNAMENT_WINDOW_SIZE, screen_size_in_window_units()),
-        layout.title,
-        resizable=True,
+    width, height = initial_window_size(
+        TOURNAMENT_WINDOW_SIZE, screen_size_in_window_units()
     )
+    window = arcade.Window(width, height, layout.title, resizable=True)
     # pyglet 2.1 on X11 applies size hints in physical pixels, so under a 2×
     # desktop scale this minimum is effectively halved. It is only a guard
     # against unusable sizes; set_size has the same quirk, which is why the
-    # views never resize the window themselves.
-    window.set_minimum_size(*MINIMUM_WINDOW_SIZE)
+    # views never resize the window themselves. Nunca maior que a janela
+    # inicial, para o minimo nao forcar a janela para fora da tela.
+    window.set_minimum_size(
+        min(MINIMUM_WINDOW_SIZE[0], width), min(MINIMUM_WINDOW_SIZE[1], height)
+    )
     window.show_view(ParametersView(simulation_runner=backend_simulation_runner))
     return window
 

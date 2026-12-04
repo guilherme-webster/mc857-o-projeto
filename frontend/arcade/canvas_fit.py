@@ -139,10 +139,14 @@ def initial_window_size(
     available_width = screen_size[0] * fraction
     available_height = screen_size[1] * fraction
     scale = min(1.0, available_width / design_width, available_height / design_height)
-    minimum_width, minimum_height = MINIMUM_WINDOW_SIZE
+    # O minimo nunca passa da area disponivel: em tela pequena ou com escala alta
+    # (1366×768 a 150% sao ~910×512 unidades) uma janela de 960×540 sairia da
+    # tela e cortaria o conteudo.
+    minimum_width = min(MINIMUM_WINDOW_SIZE[0], available_width)
+    minimum_height = min(MINIMUM_WINDOW_SIZE[1], available_height)
     return (
-        max(minimum_width, int(design_width * scale)),
-        max(minimum_height, int(design_height * scale)),
+        int(max(minimum_width, design_width * scale)),
+        int(max(minimum_height, design_height * scale)),
     )
 
 

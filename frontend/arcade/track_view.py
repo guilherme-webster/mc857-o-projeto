@@ -1911,17 +1911,17 @@ class TrackView(arcade.View):
         if not active:
             self.window.ctx.scissor = None
             return
-        # A tesoura e em pixels do framebuffer. O retangulo de design vira unidades
-        # da janela (fit.to_window) e depois pixels (fator do monitor).
+        # O retangulo de design vira unidades da janela (fit.to_window). O setter
+        # ``ctx.scissor`` do Arcade ja multiplica pelo fator do monitor; fazer isso
+        # aqui tambem deslocava o recorte da pista em telas acima de 100%.
         fit = self._canvas_fit()
-        ratio = self.window.get_pixel_ratio()
         bottom, top = self._track_band()
         left_win, bottom_win = fit.to_window(self._standings_width, bottom)
         right_win, top_win = fit.to_window(DESIGN_WIDTH, top)
-        x0 = max(0, int(left_win * ratio))
-        y0 = max(0, int(bottom_win * ratio))
-        x1 = max(0, int(right_win * ratio))
-        y1 = max(0, int(top_win * ratio))
+        x0 = max(0, int(left_win))
+        y0 = max(0, int(bottom_win))
+        x1 = max(0, int(right_win))
+        y1 = max(0, int(top_win))
         self.window.ctx.scissor = (x0, y0, max(0, x1 - x0), max(0, y1 - y0))
 
     def _current_lap(self) -> int:
