@@ -1613,18 +1613,19 @@ class GridView(arcade.View):
     ) -> tuple[int, int, int, int]:
         """Retangulo de design em pixels do framebuffer, dentro de ``previous``.
 
-        A tesoura do OpenGL usa pixels do framebuffer. O retangulo de design vira
-        unidades da janela (fit.to_window) e depois pixels (fator do monitor). Ao
-        aninhar recortes, intersecta com o anterior para o texto nao sair de uma
+        O retangulo de design vira unidades da janela (fit.to_window). Nao se
+        multiplica pelo fator do monitor aqui: o setter ``ctx.scissor`` do Arcade ja
+        o aplica, e o getter devolve unidades da janela. Multiplicar de novo
+        deslocava o recorte em telas com escala acima de 100% e cortava o conteudo.
+        Ao aninhar recortes, intersecta com o anterior para o texto nao sair de uma
         area ja recortada. Os cantos sao limitados a zero.
         """
 
         fit = self._canvas_fit()
-        ratio = self.window.get_pixel_ratio()
         x0, y0 = fit.to_window(left, bottom)
         x1, y1 = fit.to_window(left + width, bottom + height)
-        x0, y0 = int(x0 * ratio), int(y0 * ratio)
-        x1, y1 = int(x1 * ratio), int(y1 * ratio)
+        x0, y0 = int(x0), int(y0)
+        x1, y1 = int(x1), int(y1)
         if previous is not None:
             prev_x, prev_y, prev_w, prev_h = previous
             x0, y0 = max(x0, prev_x), max(y0, prev_y)
