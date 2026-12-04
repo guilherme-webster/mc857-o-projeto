@@ -8,11 +8,7 @@ from __future__ import annotations
 
 import unittest
 
-from frontend.arcade.canvas_fit import (
-    MINIMUM_WINDOW_SIZE,
-    CanvasFit,
-    initial_window_size,
-)
+from frontend.arcade.canvas_fit import CanvasFit, initial_window_size
 
 
 class CanvasFitTest(unittest.TestCase):
@@ -69,10 +65,21 @@ class InitialWindowSizeTest(unittest.TestCase):
     def test_unknown_screen_keeps_design_size(self) -> None:
         self.assertEqual(initial_window_size((1672, 900), None), (1672, 900))
 
-    def test_tiny_screen_is_clamped_to_minimum(self) -> None:
-        self.assertEqual(
-            initial_window_size((1672, 900), (800, 480)), MINIMUM_WINDOW_SIZE
-        )
+    def test_tiny_screen_clamps_minimum_to_the_available_area(self) -> None:
+        # 800×480 minus the 10% reserve is 720×432: the minimum must not push
+        # the window past that, or it leaves the visible screen.
+        width, height = initial_window_size((1672, 900), (800, 480))
+
+        self.assertLessEqual(width, 720)
+        self.assertLessEqual(height, 432)
+
+    def test_scaled_screen_keeps_window_inside_the_screen(self) -> None:
+        # 1366×768 at 150% is about 910×512 window units: the 960×540 minimum
+        # used to overflow it and push the window off the screen.
+        width, height = initial_window_size((1672, 900), (1366 / 1.5, 768 / 1.5))
+
+        self.assertLessEqual(width, 1366 / 1.5)
+        self.assertLessEqual(height, 768 / 1.5)
 
 
 if __name__ == "__main__":

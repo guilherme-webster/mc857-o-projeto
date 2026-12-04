@@ -598,11 +598,12 @@ class SavedTournamentsView(arcade.View):
         """
 
         fit = self._canvas_fit()
-        ratio = self.window.get_pixel_ratio()
+        # Unidades da janela: o setter ``ctx.scissor`` do Arcade ja multiplica pelo
+        # fator do monitor. Multiplicar aqui tambem aplicava a escala duas vezes.
         x0, y0 = fit.to_window(left, bottom)
         x1, y1 = fit.to_window(left + width, bottom + height)
-        x0, y0 = int(x0 * ratio), int(y0 * ratio)
-        x1, y1 = int(x1 * ratio), int(y1 * ratio)
+        x0, y0 = int(x0), int(y0)
+        x1, y1 = int(x1), int(y1)
         if previous is not None:
             prev_x, prev_y, prev_w, prev_h = previous
             x0, y0 = max(x0, prev_x), max(y0, prev_y)
