@@ -359,25 +359,38 @@ abaixo continuam exclusivos do motor por volta; no 2D o esforço menor produz
 a economia. Fórmulas e limites em [consumo-desgaste-dinamicos.md](consumo-desgaste-dinamicos.md).
 
 A primeira troca obrigatória no 2D usa um orçamento de desgaste, com preferência
-individual semeada de ±2 voltas equivalentes (`spatial-pit-planning-v2`). Assim,
+individual semeada de ±2 voltas equivalentes (`spatial-pit-planning-v3`). Assim,
 o grid não precisa inteiro aguardar o último prazo comum para usar o segundo
 composto. O prazo de segurança permanece, e decisões coincidentes continuam
 possíveis. O motor por volta conserva sua política anterior.
 
 Na v2 (`compound_choice="cost"`), o composto da parada no 2D é o de menor
 custo no horizonte da decisão, e não mais o primeiro cuja vida típica cobre o
-restante. O custo soma ritmo e degradação do jogo novo (com a gestão do
-piloto) e, por volta além da vida típica, `pit_loss_ms / vida`: cada volta a
+restante. O custo soma ritmo e degradação do jogo novo e, por volta além da
+vida típica, `pit_loss_ms / vida`: cada volta a
 mais consome uma fração de uma parada futura. O degrau antigo mudava a conta
 de todos na mesma volta: com 22 voltas pela frente o MEDIUM passava a cobrir o
 resto, o ganho de parar saltava uns 6 s e pilotos com HARD de idades
 diferentes entravam juntos nos boxes (em Interlagos, quatro na volta 49). Com
 o custo, o ganho cresce aos poucos e cada carro para quando o próprio pneu
-fica caro. Em Interlagos o MEDIUM passa a ser escolhido com até 26 a 29 voltas
-pela frente, conforme a gestão do piloto, e o SOFT com até 16 ou 17. Ainda
-há um pico do ganho quando o restante é igual à vida típica do composto
-escolhido; pilotos que só cruzam a margem nesse pico ainda podem parar
-juntos.
+fica caro. Em Interlagos, para um carro de ritmo de desgaste 1, o MEDIUM passa
+a ser escolhido com até 28 voltas pela frente e o SOFT com até 16; no ritmo do
+próprio carro (v3), o limite do MEDIUM vai de 20 voltas, para quem gasta mais
+pneu, a 37, para quem poupa. Ainda há um pico do ganho quando o restante
+é igual à vida típica do composto escolhido; pilotos que só cruzam a margem
+nesse pico ainda podem parar juntos.
+
+Na v3, a estratégia do 2D recebe gestão de pneus 1,0 e `tyre_wear_rate` igual
+à gestão do piloto. O desgaste equivalente que ela lê já vem multiplicado pela
+gestão (ADR 0014), e a v2 a aplicava de novo na degradação: um piloto agressivo
+decidia como se o pneu gastasse até 1,3 vez mais do que gastava na pista e
+fazia a primeira parada por volta da volta 12 em Interlagos, com cerca de
+metade da vida do MEDIUM; quem poupa pneu fazia o contrário e esticava o stint
+além da vida. Agora a gestão entra só no ritmo com que o desgaste avança nas
+voltas que a estratégia projeta, do jogo atual e do novo, e na conta das
+voltas além da vida típica. Cada carro para com o pneu perto da vida típica no
+próprio ritmo: em Interlagos, o MEDIUM sai com 18 a 21 voltas de desgaste, na
+volta 17 para quem gasta 1,3, na 19 para o neutro e na 26 para quem gasta 0,8.
 
 No motor 2D, o [ADR 0012](adr/0012-percurso-espacial-de-pit-lane.md) substitui
 a perda diluída por um percurso físico hipotético dos boxes. O carro entra

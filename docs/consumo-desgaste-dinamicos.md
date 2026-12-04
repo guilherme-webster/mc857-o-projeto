@@ -53,7 +53,7 @@ em um fluxo por ID de piloto, independente da posição no grid e dos sorteios
 de incidentes. O desgaste real decide quando atingir o orçamento; não se
 marca uma volta única para todos. O último prazo para cumprir dois compostos
 e a restrição de parada nas voltas finais continuam valendo. Os coeficientes
-e os offsets aparecem em `pit_planning_2d` (`spatial-pit-planning-v2`, que também
+e os offsets aparecem em `pit_planning_2d` (`spatial-pit-planning-v3`, que também
 declara `compound_choice`).
 Estratégias explícitas são preservadas. Paradas iguais ainda são possíveis
 quando as decisões coincidirem ou um SC favorecer todos; não se sorteiam
@@ -69,7 +69,9 @@ Pesos assumidos: distância 0,30; lateral 0,55; longitudinal 0,15. A referência
 média de desgaste é uma volta equivalente. Isso redistribui a carga pelos
 trechos sem duplicar a severidade já aplicada no modelo do circuito.
 Gestão de pneus usa a heurística existente uma vez; agressividade atua pelo
-movimento, não por outro multiplicador. Durante o serviço o desgaste não
+movimento, não por outro multiplicador. A estratégia de paradas lê esse
+desgaste com gestão 1,0, para não aplicá-la de novo, e usa a gestão só como o
+ritmo do desgaste nas voltas que projeta (`tyre_wear_rate`). Durante o serviço o desgaste não
 aumenta e, ao concluí-lo, o desgaste do jogo novo começa em zero.
 
 ## Combustível
