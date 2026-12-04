@@ -408,7 +408,70 @@ class CostCompoundChoiceTest(unittest.TestCase):
         )
         planning = SpatialPitPlanningParameters()
         self.assertEqual(planning.compound_choice, "cost")
-        self.assertEqual(planning.parameter_version, "spatial-pit-planning-v2")
+        self.assertEqual(planning.parameter_version, "spatial-pit-planning-v3")
+
+
+def medium_state(*, lap_number: int, wear_rate: float) -> StrategyState:
+    """Primeiro stint de MEDIUM num carro que acumula ``wear_rate`` por volta."""
+
+    age_laps = lap_number - 1
+    return StrategyState(
+        lap_number=lap_number,
+        total_laps=71,
+        tyre=TyreSet("MEDIUM", age_laps),
+        stops_made=0,
+        neutralization=None,
+        pit_loss_factor=1.0,
+        compounds_used=("MEDIUM",),
+        free_tyre_change=False,
+        tyre_wear_laps=wear_rate * age_laps,
+    )
+
+
+class WearRateTest(unittest.TestCase):
+    """A gestao entra uma vez: no desgaste acumulado e no ritmo projetado."""
+
+    def first_stop(self, wear_rate: float, **strategy_kwargs) -> tuple[int, float]:
+        model, circuit = interlagos_like()
+        strategy = HeuristicPitStrategy(
+            model,
+            circuit,
+            compulsory_wear_target_laps=SpatialPitPlanningParameters().wear_target(71),
+            compound_choice="cost",
+            **strategy_kwargs,
+        )
+        for lap in range(1, 72):
+            state = medium_state(lap_number=lap, wear_rate=wear_rate)
+            if strategy.decide(state).pit:
+                return lap, state.tyre_wear_laps
+        self.fail(f"carro com ritmo {wear_rate} nao parou")
+
+    def test_each_car_stops_near_the_typical_life_at_its_own_rate(self) -> None:
+        # Com o ritmo proprio, o MEDIUM (vida 22) sai com 18 a 22 voltas de
+        # desgaste em qualquer carro; a volta da parada segue o ritmo.
+        laps = {}
+        for rate in (0.8, 1.0, 1.3):
+            lap, wear = self.first_stop(rate, tyre_wear_rate=rate)
+            laps[rate] = lap
+            self.assertGreaterEqual(wear, 18.0)
+            self.assertLessEqual(wear, 22.0)
+        self.assertEqual(laps, {0.8: 26, 1.0: 19, 1.3: 17})
+
+    def test_reapplying_management_to_accumulated_wear_misjudges_the_tyre(self) -> None:
+        # Regressao (14d525c): com a gestao de novo na degradacao, quem gasta
+        # pneu parava com o MEDIUM pela metade e quem poupa o esticava alem
+        # da vida tipica.
+        aggressive_lap, aggressive_wear = self.first_stop(1.3, tyre_management_factor=1.3)
+        gentle_lap, gentle_wear = self.first_stop(0.8, tyre_management_factor=0.8)
+        self.assertEqual((aggressive_lap, gentle_lap), (11, 32))
+        self.assertLess(aggressive_wear, 14.0)
+        self.assertGreater(gentle_wear, 24.0)
+
+    def test_wear_rate_is_validated(self) -> None:
+        model, circuit = interlagos_like()
+        for rate in (0, -1.0, float("nan"), True):
+            with self.subTest(rate=rate), self.assertRaises(ValueError):
+                HeuristicPitStrategy(model, circuit, tyre_wear_rate=rate)
 
 
 if __name__ == "__main__":

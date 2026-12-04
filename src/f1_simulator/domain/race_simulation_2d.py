@@ -759,7 +759,15 @@ def simulate_2d_race(
             strategy_by_id[did] = entry.get("strategy") or HeuristicPitStrategy(
                 model_parameters,
                 track_params,
-                tyre_management_factor=management[did],
+                # A estrategia le o desgaste equivalente (``tyre_wear_laps``),
+                # que ``dynamic_usage`` ja escalou por ``management[did]``
+                # (ADR 0014: gestao aplicada uma vez, na acumulacao). Passar o
+                # fator de novo faria o piloto decidir como se o pneu gastasse
+                # mais do que gasta na pista. A gestao entra so como o ritmo
+                # com que o desgaste vai avancar nas voltas que a estrategia
+                # projeta.
+                tyre_management_factor=1.0,
+                tyre_wear_rate=management[did],
                 offset_laps=offset_laps,
                 compulsory_wear_target_laps=target,
                 reference_lap_ms=entry.get("reference_lap_ms", 90_000.0),

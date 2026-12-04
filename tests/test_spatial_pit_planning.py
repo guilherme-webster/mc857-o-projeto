@@ -2,7 +2,9 @@
 
 import unittest
 from dataclasses import replace
+from unittest import mock
 
+import f1_simulator.domain.race_simulation_2d as race_simulation_2d
 from f1_simulator.application.build_grid import GridEntry
 from f1_simulator.application.run_grid_simulation import (
     RaceSetup,
@@ -74,10 +76,13 @@ class SpatialPitPolicyTest(unittest.TestCase):
                 SpatialPitPlanningParameters(compulsory_change_fraction=fraction)
 
 
-def run_grid(*, reverse=False, seed=42):
+def run_grid(*, reverse=False, seed=42, tyre_management_factor=1.0):
     ids = ("driver:283", "driver:684", "driver:27", "driver:612")
     grid = tuple(GridEntry(did, did, "team:solid", "Solid") for did in ids)
-    attributes = {did: attribute(did) for did in ids}
+    attributes = {
+        did: attribute(did, tyre_management_factor=tyre_management_factor)
+        for did in ids
+    }
     if reverse:
         grid = tuple(reversed(grid))
     geometry = pit_geometry()
@@ -117,6 +122,40 @@ class SpatialPitCompositionTest(unittest.TestCase):
         self.assertEqual(first, offsets(run_grid(reverse=True)))
         self.assertNotEqual(first, offsets(run_grid(seed=43)))
         self.assertTrue(all(-2 <= value <= 2 for value in first.values()))
+
+    def test_strategy_does_not_apply_tyre_management_twice(self):
+        """O desgaste equivalente ja vem escalado pela gestao (ADR 0014).
+
+        Regressao: a estrategia do 2D recebia ``tyre_management_factor`` igual
+        ao do desgaste e multiplicava a degradacao de novo; um piloto que gasta
+        pneu decidia como se gastasse ainda mais e parava cedo demais. Agora a
+        gestao chega so como ``tyre_wear_rate``, o ritmo das voltas projetadas.
+        """
+
+        built = []
+
+        class Recording(HeuristicPitStrategy):
+            def __init__(self, *args, **kwargs):
+                built.append(
+                    (
+                        kwargs.get("tyre_management_factor", 1.0),
+                        kwargs.get("tyre_wear_rate", 1.0),
+                    )
+                )
+                super().__init__(*args, **kwargs)
+
+        with mock.patch.object(race_simulation_2d, "HeuristicPitStrategy", Recording):
+            result = run_grid(tyre_management_factor=1.4)
+
+        wear = [car["management_factor"] for car in result["usage_2d"]["cars"].values()]
+        self.assertEqual(len(wear), 4)
+        self.assertTrue(all(factor > 1.0 for factor in wear), wear)
+        self.assertEqual([factor for factor, _ in built], [1.0] * 4)
+        self.assertEqual(sorted(rate for _, rate in built), sorted(wear))
+        self.assertEqual(
+            result["pit_planning_2d"]["parameters"]["parameter_version"],
+            "spatial-pit-planning-v3",
+        )
 
 
 if __name__ == "__main__":

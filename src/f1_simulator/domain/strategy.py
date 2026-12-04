@@ -491,12 +491,18 @@ class SpatialPitPlanningParameters:
     ``"cost"`` (v2): o composto da parada é o de menor custo até o horizonte,
     não o primeiro cuja vida típica cobre o restante. O degrau antigo virava a
     conta de todos os carros na mesma volta e os mandava juntos aos boxes.
+
+    Na v3 o 2D constrói a estratégia com gestão de pneus 1,0 e
+    ``tyre_wear_rate`` igual à gestão do piloto. O desgaste equivalente que ela
+    lê já inclui a gestão (ADR 0014); a v2 a aplicava de novo na degradação. A
+    gestão passa a entrar só no ritmo com que o desgaste avança nas voltas
+    futuras projetadas, do jogo atual e do novo.
     """
 
     compulsory_change_fraction: float = 0.5
     compound_choice: Literal["threshold", "cost"] = "cost"
     origin: Literal["heuristic"] = "heuristic"
-    parameter_version: str = "spatial-pit-planning-v2"
+    parameter_version: str = "spatial-pit-planning-v3"
 
     def __post_init__(self) -> None:
         value = self.compulsory_change_fraction
@@ -651,6 +657,15 @@ class HeuristicPitStrategy:
     sorteado pelo consumidor dentro da amplitude declarada. Assim, ``decide``
     nao consome aleatoriedade e e deterministico para o mesmo estado.
 
+    O fator vale para a idade em voltas do motor por volta. O 2D passa
+    ``tyre_wear_laps``, ja escalado pela gestao do piloto, e por isso constroi
+    a estrategia com fator 1: a gestao conta uma vez so. O que o 2D informa e
+    ``tyre_wear_rate``, o desgaste equivalente que o carro acumula por volta
+    (a gestao do piloto). Ele so projeta as voltas futuras, do jogo atual e do
+    novo, e mede a vida tipica no ritmo do carro; o desgaste ja acumulado e
+    lido como esta. O padrao 1 e o motor por volta, em que a idade avanca uma
+    volta por volta.
+
     ``compulsory_wear_target_laps`` permite ao 2D planejar a troca obrigatória
     por exposição acumulada antes do prazo final. ``None`` mantém a política
     por volta; o orçamento não altera o desgaste real nem exige voltas únicas.
@@ -659,7 +674,7 @@ class HeuristicPitStrategy:
     (padrao, politica do motor por volta) pega o primeiro composto cuja vida
     tipica cobre o restante: um degrau que muda na mesma volta para todos os
     carros. ``"cost"`` (2D) pega o de menor custo no horizonte da decisao:
-    ritmo e degradacao do composto novo, com a gestao do piloto, mais
+    ritmo e degradacao do composto novo, no ritmo de desgaste do carro, mais
     ``perda de boxes * excesso / vida`` pelas voltas alem da vida tipica (cada
     volta a mais consome uma fracao de uma parada futura). O custo e continuo
     no numero de voltas, entao o ganho de parar cresce aos poucos e cada carro
@@ -702,6 +717,7 @@ class HeuristicPitStrategy:
         "_reference_lap_ms",
         "_track",
         "_tyre_management_factor",
+        "_tyre_wear_rate",
         "_compulsory_wear_target_laps",
         "_compound_choice",
         "_weather_switch_bias",
@@ -730,6 +746,7 @@ class HeuristicPitStrategy:
         weather_hesitation: float = 0.0,
         opportunistic_fraction: float | None = None,
         compound_choice: Literal["threshold", "cost"] = "threshold",
+        tyre_wear_rate: float = 1.0,
     ) -> None:
         """Construa uma politica pura e valide todo o catalogo antes da corrida.
 
@@ -778,6 +795,7 @@ class HeuristicPitStrategy:
         for name, value in (
             ("reference_lap_ms", reference_lap_ms),
             ("weather_switch_bias", weather_switch_bias),
+            ("tyre_wear_rate", tyre_wear_rate),
         ):
             if (
                 isinstance(value, bool)
@@ -797,6 +815,7 @@ class HeuristicPitStrategy:
         self._track = track
         self._heuristics = heuristics
         self._tyre_management_factor = float(tyre_management_factor)
+        self._tyre_wear_rate = float(tyre_wear_rate)
         self._offset_laps = offset_laps
         self._dry_compounds = compounds
         self._fuel_traits = fuel_traits
@@ -1102,26 +1121,36 @@ class HeuristicPitStrategy:
         )
 
     def _new_tyre_cost_ms(self, compound: str, laps: int) -> float:
-        """Jogo novo por ``laps`` voltas, mais o excesso sobre a vida tipica."""
+        """Jogo novo por ``laps`` voltas, mais o excesso sobre a vida tipica.
+
+        O desgaste do jogo novo avanca ``tyre_wear_rate`` por volta, o ritmo
+        do proprio carro.
+        """
 
         return sum(
-            self._adjusted_tyre_penalty_ms(compound, age_laps)
+            self._adjusted_tyre_penalty_ms(compound, self._tyre_wear_rate * age_laps)
             for age_laps in range(laps)
         ) + self._overlife_cost_ms(compound, laps)
 
     def _overlife_cost_ms(self, compound: str, laps: int) -> float:
         """Voltas alem da vida tipica consomem uma fracao de parada futura.
 
-        Cada volta a mais custa ``perda de boxes / vida``: continuo no numero
-        de voltas, sem o degrau de "cobre ou nao cobre". A perda e a normal,
-        sem o desconto de SC/VSC, porque a parada evitada seria no futuro. Na
+        Cada volta equivalente a mais custa ``perda de boxes / vida``: continuo
+        no numero de voltas, sem o degrau de "cobre ou nao cobre". O excesso e
+        medido no ritmo do carro (``tyre_wear_rate * laps``), entao quem gasta
+        mais pneu passa da vida tipica antes. A perda e a normal, sem o
+        desconto de SC/VSC, porque a parada evitada seria no futuro. Na
         politica de degrau e sempre zero, para preservar o motor por volta.
         """
 
         if self._compound_choice != "cost":
             return 0.0
         life = self._parameters.compound(compound).typical_stint_laps
-        return self._track.pit_loss_ms * max(0, laps - life) / life
+        return (
+            self._track.pit_loss_ms
+            * max(0.0, self._tyre_wear_rate * laps - life)
+            / life
+        )
 
     def _adjusted_tyre_penalty_ms(self, compound: str, age_laps: float) -> float:
         """Aplique gestao a degradacao sem distorcer o ritmo do composto novo."""
@@ -1144,9 +1173,12 @@ class HeuristicPitStrategy:
     def _old_tyre_cost_ms(
         self, state: StrategyState, decision_age_laps: float, horizon_laps: int
     ) -> float:
+        """Seguir no jogo atual: o desgaste avanca no ritmo do carro."""
+
         return sum(
             self._adjusted_tyre_penalty_ms(
-                state.tyre.compound, decision_age_laps + age_delta
+                state.tyre.compound,
+                decision_age_laps + self._tyre_wear_rate * age_delta,
             )
             for age_delta in range(horizon_laps + 1)
         )
@@ -1334,9 +1366,9 @@ class HeuristicPitStrategy:
 
         A volta corrente e igual nos dois cenarios e fica de fora. Ate a
         parada o carro segue no pneu atual (idade deslocada pelo
-        ``offset_laps`` do piloto) e com o combustivel atual; a massa e
-        cobrada acima da reserva ao fim de cada volta, a mesma ancora do
-        motor.
+        ``offset_laps`` do piloto, avancando ``tyre_wear_rate`` por volta) e
+        com o combustivel atual; a massa e cobrada acima da reserva ao fim de
+        cada volta, a mesma ancora do motor.
         """
 
         plan = fuel.plan
@@ -1346,7 +1378,7 @@ class HeuristicPitStrategy:
         age = max(0, state.effective_tyre_age - self._offset_laps)
         cost_ms = 0.0
         for _ in range(state.lap_number + 1, stop_lap + 1):
-            age += 1
+            age += self._tyre_wear_rate
             mass_kg = max(0.0, mass_kg - burn_kg)
             cost_ms += self._adjusted_tyre_penalty_ms(state.tyre.compound, age)
             cost_ms += plan.ms_per_kg * max(0.0, mass_kg - reserve_kg)
@@ -1413,7 +1445,9 @@ class HeuristicPitStrategy:
                     compound = self._next_compound(laps, previous, need)
                 need = need and compound == previous
                 cost_ms += sum(
-                    self._adjusted_tyre_penalty_ms(compound, age)
+                    self._adjusted_tyre_penalty_ms(
+                        compound, self._tyre_wear_rate * age
+                    )
                     for age in range(laps)
                 )
                 cost_ms += sum(
