@@ -18,9 +18,10 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from math import ceil, hypot, pi, sin
+from math import ceil, hypot, pi, sin, sqrt
 from zlib import crc32
 
+from f1_simulator.domain.driver_error import DriverErrors
 from f1_simulator.domain.pit_lane import (
     PitLaneParameters,
     PitLanePath,
@@ -75,8 +76,12 @@ def lane_change_speed_ms(speed_ms: float) -> float:
 ASSUMED_FOLLOW_TRIGGER_M = 20.0
 #: Histerese: encerra uma tentativa cujo alvo escapou para alem da janela
 #: inicial, sem alternar entre atacar e desistir a cada cruzamento de 20 m.
-ASSUMED_PASS_ABORT_GAP_M = 2 * ASSUMED_FOLLOW_TRIGGER_M
-PASS_OPPORTUNITY_VERSION = "passing-opportunity-revalidation-assumed-v1"
+ASSUMED_PASS_ABORT_GAP_M = 3 * ASSUMED_FOLLOW_TRIGGER_M
+#: Longe do alvo, so desiste quem ficou claramente mais lento que ele.
+ASSUMED_PASS_GIVE_UP_RATIO = 0.99
+#: Espaco que a faixa de ataque precisa ter a frente para a tentativa comecar.
+ASSUMED_PASS_CLEAR_AHEAD_M = 10.0
+PASS_OPPORTUNITY_VERSION = "passing-opportunity-revalidation-assumed-v2"
 
 #: Margem lateral (m) abaixo da qual os corpos lado a lado "roçam": soma das
 #: meias-larguras mais esta folga. Nao calibrada.
@@ -100,6 +105,27 @@ ASSUMED_START_ZONE_M = 500.0
 ASSUMED_START_STRAIGHT_M = 150.0
 #: Espalhamento (m) do fim desse trecho entre pilotos, para nao virarem juntos.
 ASSUMED_START_STRAIGHT_SPREAD_M = 200.0
+
+#: Abertura da largada parada: com o pelotao compacto, cada carro antecipa a
+#: frenagem em relacao ao da frente (em vez de so parar na exclusao espacial) e
+#: troca de faixa mais devagar. Hipoteses assumidas, nao calibradas.
+OPENING_PACK_VERSION = "opening-pack-assumed-v1"
+ASSUMED_OPENING_M = 1500.0
+ASSUMED_OPENING_LATERAL_MS = 2.0
+
+#: Disputa de posicao (hipoteses assumidas, nao calibradas). Atras de um carro
+#: o piloto antecipa a frenagem em toda a corrida. Nas retas longas, o vacuo
+#: (que aqui resume tambem a asa movel) da velocidade a quem vem de tras.
+RACECRAFT_VERSION = "racecraft-assumed-v1"
+ASSUMED_FOLLOW_BRAKING_MS2 = 10.0
+ASSUMED_FOLLOW_GAP_M = 1.0
+ASSUMED_TOW_GAIN = 0.05
+ASSUMED_TOW_RANGE_M = 60.0
+ASSUMED_TOW_LATERAL_M = 4.0
+#: Reta: o teto local e o de adiante ficam acima desta fracao do maximo, para o
+#: vacuo nao empurrar o carro para dentro da zona de freada.
+ASSUMED_TOW_STRAIGHT_SHARE = 0.85
+ASSUMED_TOW_LOOKAHEAD_M = (0.0, 75.0, 150.0)
 
 #: Em pista livre cada piloto oscila em torno do centro em vez de andar todos
 #: sobre a mesma linha: amplitude (fracao da meia largura util) e comprimento de
@@ -761,6 +787,7 @@ def integrate_field(
     check_cancelled=None,
     contact_events: list[dict] | None = None,
     contact_risk: Callable[[], float] | None = None,
+    driver_errors: DriverErrors | None = None,
     max_steps: int = 10_000_000,
 ) -> tuple[FieldSample, ...]:
     """Avance varios carros por passos de tempo, com ultrapassagem e colisao (fatia 5).
@@ -1012,14 +1039,46 @@ def integrate_field(
                     _preferred_line_m(car.driver_id, car.distance_m, usable)
                     if driver_lines else 0.0,
                 )
+            # Erro de pilotagem: vai para cima do carro da frente e, ate o
+            # impacto ou o fim do erro, deixa de ser contido por ele.
+            victim = None
+            if driver_errors is not None:
+                victim_id = driver_errors.victim_of(car.driver_id)
+                if victim_id is not None:
+                    victim = by_id[victim_id]
+                    if (
+                        victim.retired
+                        or victim.pit_state is not None
+                        or driver_errors.expired(car.driver_id, time_s)
+                        or (safety_car is not None and safety_car.active)
+                        or red
+                    ):
+                        driver_errors.finish(car.driver_id)
+                        victim = None
+            if victim is not None:
+                car.target_lateral_m = victim.lateral_m
+                visible = [c for c in by_distance if c is not victim]
+                solid = [c for c in cars if c is not victim]
+            else:
+                visible, solid = by_distance, cars
+
             # (2) move a lateral em direcao ao alvo, limitada pela velocidade
             # lateral, proporcional a velocidade atual do carro.
+            # Com o safety car a fila ja tem regras proprias, e a troca lenta
+            # de faixa impede o segundo colocado de se juntar a ela.
+            opening = (
+                standing_start
+                and car.distance_m - car.start_line_m < ASSUMED_OPENING_M
+                and not (safety_car is not None and safety_car.active)
+            )
             max_step_lat = lane_change_speed_ms(car.speed_ms) * dt_s
+            if opening:
+                max_step_lat = min(max_step_lat, ASSUMED_OPENING_LATERAL_MS * dt_s)
             delta = car.target_lateral_m - car.lateral_m
             lateral = car.lateral_m + max(-max_step_lat, min(max_step_lat, delta))
             if lateral != car.lateral_m:
                 car.lateral_m = _limit_lateral_move(
-                    car, lateral, by_distance, race_distance, lap_length
+                    car, lateral, visible, race_distance, lap_length
                 )
             car.clamp_lateral(track.bounds_at(car.distance_m))
 
@@ -1040,6 +1099,14 @@ def integrate_field(
                     pit_entry_speed + (target - pit_entry_speed) * (dist_to_entry / 80.0)
                 )
             own_target = target
+            neutralized_field = red or (
+                safety_car is not None and safety_car.active
+            )
+            if not neutralized_field and _in_tow(
+                car, by_distance, cum, ceiling, lap_length
+            ):
+                target *= 1.0 + ASSUMED_TOW_GAIN
+                own_target = target
             if red:
                 target = red_flag.target_speed_ms(car, target, safety_car)
             elif safety_car is not None:
@@ -1048,6 +1115,54 @@ def integrate_field(
                 target = yellow_zones.target_speed_ms(car, target, cars)
             if own_target > 0:
                 car.control_limit = min(1.0, target / own_target)
+            if victim is not None:
+                target = max(
+                    target,
+                    driver_errors.speed_floor_ms(car.driver_id, victim.speed_ms),
+                )
+            elif not neutralized_field:
+                front = _nearest_ahead_same_lane(
+                    car, by_distance, race_distance, lap_length
+                )
+                if (
+                    driver_errors is not None
+                    and front is not None
+                    and rng is not None
+                    and (
+                        not standing_start
+                        or car.distance_m - car.start_line_m >= ASSUMED_START_ZONE_M
+                    )
+                    and (yellow_zones is None or not yellow_zones.inside(car.distance_m))
+                    and _ceiling_at(
+                        cum,
+                        ceiling,
+                        car.distance_m + driver_errors.parameters.braking_lookahead_m,
+                    )
+                    < driver_errors.parameters.braking_drop
+                    * _ceiling_at(cum, ceiling, car.distance_m)
+                ):
+                    driver_errors.consider(
+                        car,
+                        front,
+                        _forward_gap(car.distance_m, front.distance_m, lap_length)
+                        - (front.length_m + car.length_m) / 2.0,
+                        rng,
+                        1.0 if contact_risk is None else contact_risk(),
+                        time_s,
+                    )
+                if front is not None:
+                    free = (
+                        _forward_gap(car.distance_m, front.distance_m, lap_length)
+                        - (front.length_m + car.length_m) / 2.0
+                        - ASSUMED_FOLLOW_GAP_M
+                    )
+                    target = min(
+                        target,
+                        sqrt(
+                            front.speed_ms**2
+                            + 2.0 * ASSUMED_FOLLOW_BRAKING_MS2 * max(0.0, free)
+                        ),
+                    )
             speed = car.speed_ms
             if speed < target:
                 car.speed_ms = min(target, speed + physics.accel_limit_ms2(speed) * dt_s)
@@ -1057,7 +1172,7 @@ def integrate_field(
             # (4) avanco com exclusao: usa a faixa lateral JA atualizada, entao
             # um carro que saiu da esteira do da frente deixa de ser bloqueado.
             proposed = car.distance_m + car.speed_ms * dt_s
-            ahead = _nearest_ahead_same_lane(car, by_distance, race_distance, lap_length)
+            ahead = _nearest_ahead_same_lane(car, visible, race_distance, lap_length)
             if ahead is not None:
                 gap = _forward_gap(car.distance_m, ahead.distance_m, lap_length)
                 limit = car.distance_m + gap - (ahead.length_m + car.length_m) / 2.0
@@ -1066,16 +1181,25 @@ def integrate_field(
                     car.speed_ms = min(car.speed_ms, ahead.speed_ms)
             # O planejamento considera faixas; a ultima barreira usa os mesmos
             # corpos projetados em qualquer direcao, inclusive durante a troca.
-            proposed, lateral, _ = _limit_projected_motion(
+            proposed, lateral, touched = _limit_projected_motion(
                 track, car, start_distance, start_lateral, proposed,
-                car.lateral_m, cars, race_distance,
+                car.lateral_m, solid, race_distance,
                 pose_cache=projected_poses,
             )
             car.lateral_m = lateral
             if red:
                 proposed = red_flag.limit_distance_m(car, proposed)
             if proposed < start_distance + car.speed_ms * dt_s - 1e-7:
-                car.speed_ms = min(car.speed_ms, max(0.0, (proposed-start_distance)/dt_s))
+                realized = max(0.0, (proposed-start_distance)/dt_s)
+                # Numa curva os retangulos se tocam so pela diferenca de rumo.
+                # O avanco do passo e contido, mas o carro nao precisa ficar
+                # mais lento que quem o bloqueia: zerar a velocidade derrubava
+                # o carro a quase parado atras de alguem em movimento.
+                if touched:
+                    realized = max(
+                        realized, min(by_id[other].speed_ms for other in touched)
+                    )
+                car.speed_ms = min(car.speed_ms, realized)
             request = car.pit_request
             if request is not None and proposed >= request.entry_distance_m:
                 if pit_lane is None:
@@ -1166,6 +1290,8 @@ def integrate_field(
                 events=contact_events, time_s=time_s,
                 risk_multiplier=1.0 if contact_risk is None else contact_risk(),
             )
+            if driver_errors is not None:
+                _end_errors_on_impact(track, by_id, driver_errors)
         else:
             contact_tracker.active.clear()
 
@@ -1626,7 +1752,7 @@ def _lane_decision(
         # carro pela volta inteira. Emparelhado, mantenha o espaco ate poder
         # retornar sem atravessar o outro corpo.
         if (gap > ASSUMED_PASS_ABORT_GAP_M
-                or (gap > clearance and my_free <= target_free)):
+                or (gap > 2 * clearance and my_free < ASSUMED_PASS_GIVE_UP_RATIO * target_free)):
             car.overtaking = None
             return _safe_center(car, by_distance, race_distance_m, usable_m, lap_length_m, home_m)
         side = 1.0 if car.lateral_m >= 0 else -1.0
@@ -1744,7 +1870,7 @@ def _side_is_clear(
         if other.retired or other.pit_state is not None or other.distance_m >= race_distance_m:
             continue
         longitudinal_gap = _signed_gap(car.distance_m, other.distance_m, lap_length_m)
-        if -car.length_m <= longitudinal_gap <= ASSUMED_FOLLOW_TRIGGER_M:
+        if -car.length_m <= longitudinal_gap <= ASSUMED_PASS_CLEAR_AHEAD_M:
             if _same_lane(probe, other):
                 return False
         # A regra adicional trata carros que se aproximam por tras. Os pares
@@ -1803,6 +1929,51 @@ def _nearest_ahead_same_lane(
             best = other
             best_gap = gap
     return best
+
+
+def _in_tow(
+    car: CarSpaceState,
+    by_distance: list[CarSpaceState],
+    cum: list[float],
+    ceiling: list[float],
+    lap_length_m: float,
+) -> bool:
+    """Se ``car`` esta numa reta com alguem logo a frente, de quem pega vacuo."""
+
+    floor = ASSUMED_TOW_STRAIGHT_SHARE * max(ceiling)
+    if any(
+        _ceiling_at(cum, ceiling, car.distance_m + ahead) < floor
+        for ahead in ASSUMED_TOW_LOOKAHEAD_M
+    ):
+        return False
+    return any(
+        other is not car
+        and not other.retired
+        and other.pit_state is None
+        and car.length_m
+        < _forward_gap(car.distance_m, other.distance_m, lap_length_m)
+        <= ASSUMED_TOW_RANGE_M
+        and abs(other.lateral_m - car.lateral_m) < ASSUMED_TOW_LATERAL_M
+        for other in by_distance
+    )
+
+
+def _end_errors_on_impact(track, by_id, driver_errors: DriverErrors) -> None:
+    """Encerre o erro de quem ja alcancou a vitima; ele sai no ritmo dela."""
+
+    for car in by_id.values():
+        victim_id = driver_errors.victim_of(car.driver_id)
+        if victim_id is None:
+            continue
+        victim = by_id[victim_id]
+        if _rectangles_overlap(
+            car,
+            _projected_rectangle(track, car, car.distance_m),
+            victim,
+            _projected_rectangle(track, victim, victim.distance_m),
+        ):
+            car.speed_ms = min(car.speed_ms, victim.speed_ms)
+            driver_errors.finish(car.driver_id)
 
 
 def _limited_breakdown(car: CarSpaceState) -> dict | None:

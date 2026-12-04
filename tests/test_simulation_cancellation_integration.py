@@ -140,7 +140,7 @@ class CancelIntegrationTest(unittest.TestCase):
                     # da previa nem perder os eventos na serializacao SSE.
                     model = result["assumptions"][0]
                     self.assertEqual(model["passing_opportunity"]["parameter_version"],
-                                     "passing-opportunity-revalidation-assumed-v1")
+                                     "passing-opportunity-revalidation-assumed-v2")
                     self.assertEqual(model["side_contact"]["parameter_version"],
                                      "spatial-contact-severity-assumed-v2")
                     self.assertIn("contact_events_2d", result)
