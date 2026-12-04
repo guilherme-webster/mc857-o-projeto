@@ -31,6 +31,10 @@ __pycache__/
 /data/raw/
 /data/curated/
 /data/geometry/
+# Saidas geradas pela simulacao (corrida/grid atuais e corridas salvas)
+/data/simulation/
+# Fotos e logos baixados por scripts/download_media.py (nao redistribuir)
+/data/media/
 
 .vscode
 *.pyc
@@ -41,6 +45,6 @@ Pipfile.lock
 
 commands.txt
 
-/backend/races/race.json
-
 .kiro
+# Saidas geradas por backtest_model.py e race_report.py
+/data/reports/

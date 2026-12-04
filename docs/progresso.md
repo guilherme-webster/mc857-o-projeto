@@ -14,6 +14,7 @@ arquivo: o estado oficial continua no GitHub.
 | Issue | Responsavel | Atualizado em | Etapa em que ficou | Evidencias | Proximo passo ou bloqueio |
 | --- | --- | --- | --- | --- | --- |
 | #40, #61, #66 e #67 | #40: @DaviGabrielBC; #61/#66: @guilherme-webster; #67: sem responsavel atribuido | 2026-09-11 21:40 -03:00 | Revisao documental em `40-planejamento-modelagem`: FastAPI confirmado no ADR 0004; planejamento geral e pesquisa de perfilamento. `67-modelagem-pilotos` criada em worktree separado, sem implementacao. | Diff sem erros de whitespace; links locais conferidos; auditoria de contagens do ZIP Trotman/2024; fontes oficiais consultadas; uma consulta limitada OpenF1; leitura da branch #43 em `0f6255d`. Nenhum teste de execucao ou calibracao realizado. | Revisar e commitar documentos, integrar as decisoes na branch #67, coordenar o calculo com #43 e definir recorte/contrato Python. Expansao de FastF1 alem da geometria permanece proposta. Registro local para posterior publicacao nas issues: esta solicitacao autorizou documentacao e branches, sem envio de comentarios ao GitHub. |
+| Modelagem do combustível (issue a abrir, ex.: #97); #63 | a definir na issue | 2026-10-23 -03:00 | Combustível por massa por carro, reabastecimento como regra do cenário e paradas estratégicas por piloto (pneus e combustível na mesma parada) implementados para a branch `97-modelagem-combustivel`, ainda sem commit; ADR 0009 proposto e `docs/modelagem-heuristica.md` atualizado. #63: tentativa de calibrar compostos em voltas FastF1 corrigidas pelo combustível **não adotada** e retirada do repositório para o backlog; a reserva de 2024 do plano `profile-evaluation-2024-expanded` foi consultada **duas vezes** nessa tentativa. | 627 testes por `unittest`; só as 3 falhas que já existem na `develop` (`test_catalog_grid_run` ×2, `test_track_geometry_etl`). Hashes do motor legado preservados. Validação do combustível em `data/parameters/fuel-v1.json` (inclinação por corrida 16,1 contra 22,3 ms/volta em 2024–2025). Ruff não executado (ausente no ambiente). App completo (Docker) não executado. | Abrir a issue, fazer os commits e o PR para a `develop`; o grupo decide se o reabastecimento fica ligado por padrão (ADR 0009). Na #63, registrar o uso da reserva e a proveniência do export CSV F1-Tyre-Strategy-Engine antes de retomar a calibração de pneus. Transferir este registro para as issues e remover a linha. |
 
 ## ETL enriquecido — 2026-09-12 (-03:00)
 
@@ -359,3 +360,202 @@ Próximo passo: compor o motor de corrida completo com referências ao longo das
 voltas e política explícita de ausência/extrapolação. O demonstrador backend
 mantém tempos fixos; esta entrega fornece a porta e consumidor de uma volta.
 Guia: `docs/ranking-e-adaptador-pilotos.md`.
+
+## 18/09/2026 — início do estudo de pneus (#63)
+
+Criada `63-modelagem-pneus` a partir de `3876dc1` (ranking/adaptador já
+commitados pelo usuário). Issue #63 aberta, atribuída a @guilherme-webster,
+filha de #40, sem descrição; futura integração #70. Fetch e espelho atualizados.
+Encontrado core remoto em `origin/43-criar-endpoints`, commit `50c0eed`:
+simulação por ritmo constante, sem consumo da degradação provisória do loader.
+Sem merge, alterações nesse core ou mensagens ao colega/GitHub.
+
+Documentado `docs/modelagem-pneus-inicial.md`: cobertura canônica de 18 sessões,
+20.262 observações/958 stints, sem nulos de composto/idade/stint/fresh_tyre;
+17.193 voltas após filtros de qualidade e 768 stints secos candidatos sob
+limiares exploratórios. Proposta de parâmetros/estado separados, evolução
+ancorada, ausência explícita e plano de exploração/calibração/integração.
+Identificados bloqueios de ancoragem por janela de idade, confundimento com
+volta/combustível, convenção temporal de TyreLife e precisão do core remoto.
+
+Verificação: snippet do estudo executado contra repository local e contagens
+reproduzidas; diff/links locais verificados. Somente documentação alterada,
+sem necessidade de repetir testes de código. Nenhuma curva calibrada ou novo
+ETL implementado. Próximo passo: gráficos por piloto/stint e auditoria de idade,
+depois alinhar o contrato com o responsável pelo core. Publicar este andamento
+na #63 quando autorizado. Sem commits/push. Sugestões:
+`docs(pneus): planeje evolução determinística e integração com o core`;
+separadamente `docs(backlog): atualize o espelho das issues`.
+
+## 18/09/2026 — gráficos e exploração de pneus (#63)
+
+Implementados `application/analyze_tyres.py` e `scripts/analyze_tyres.py`, com
+cinco testes novos. Seleção exclusiva das 18 sessões de desenvolvimento,
+auditoria de idade/composto, OLS e inclinação robusta por stint, contraste de
+posições 2–3 versus 5–8 e cortes de início 1–3/1–5. Artefatos atômicos:
+JSON/CSVs, atlas PDF e 38 PNGs/2 SVGs com nomes canônicos, exclusões e suporte.
+
+Resultado: 958 stints, 17.069 voltas aprovadas (124 a menos que o levantamento
+inicial pela exigência adicional de chuva falsa em secos), 768 ajustes secos.
+Inclinações negativas em 28,3% SOFT, 33,7% MEDIUM e 45,9% HARD. Contrastes de
+pneus novos MEDIUM/HARD perto de zero na síntese por evento, com forte dispersão.
+Japão/Gasly S2 evidencia distorção do OLS por início lento após retomada;
+Mônaco domina alguns contrastes iniciais. Sem coeficientes causais exportados.
+
+Análise detalhada em `docs/analise-pneus-2024.md`. Saída final:
+`data/curated/tyre-studies/tyres-3009620bdf9c4e7995149a8d5fb255ec/`.
+JSON e CSVs idênticos em duas execuções; gráficos inspecionados por amostragem.
+173 testes sem falhas, 13 ignorados; Ruff/format/whitespace aprovados.
+Backlog sincronizado sem diff. Sem commits, push ou mensagens ao GitHub.
+Registro para posterior publicação na #63 quando autorizado.
+
+Próximo passo: auditar e marcar janelas após relargadas, comparar ajustes
+robustos e OLS e estudar diferenças de idade na mesma fase da corrida antes
+de calibrar o contrato de pneus para o core. Decisões de referência/idade
+continuam pendentes. Sugestão: `feat(pneus): explore evolução e cobertura por stint`
+(caso de uso, script e testes) e `docs(pneus): registre análise de evolução e aquecimento`
+(guias, README e andamento).
+
+## 18/09/2026 — sensibilidade de pneus após retomadas (#63)
+
+Adicionados caso de uso/CLI `analyze_tyre_restarts` e quatro testes. Detector
+operacional Aborted→Started encontra Japão, Mônaco e São Paulo; não cobre SC/VSC.
+Âncora por piloto antes dos filtros, lacunas preservadas, volta atravessando
+retomada marcada separadamente. Variantes 0/1/2/3/5 não alteram baseline.
+
+Janela 2 retira 33/17.069 voltas aprovadas e mantém 768 ajustes secos; janela 5
+retira 160 e perde um ajuste. Gasly/Japão S2 muda −1.075→+202 ms/volta e
+Ocon −807→+86; Bottas/Mônaco segue negativo. Medianas globais pouco alteradas;
+contrastes de início não sustentam penalidade universal de aquecimento.
+Recomendação: janela 2 candidata a filtro contextual, sem coeficientes para o
+core. Próximo passo: SC/VSC e comparação de estimadores com validação por evento.
+
+Guia `docs/pneus-janelas-relargada.md`; gráficos/JSON/CSV em
+`data/curated/tyre-restarts/restarts-e9b6fa63723c403fa21b3aa5b001a37a/`.
+Baseline igual ao estudo anterior e JSON/CSVs idênticos em duas execuções.
+177 testes sem falhas, 13 ignorados; Ruff/format/whitespace aprovados; gráfico
+de casos inspecionado. Backlog sincronizado. Sem commits, push ou comentários
+GitHub; publicar andamento na #63 quando autorizado. Sugestões:
+`feat(pneus): analise sensibilidade após retomadas de sessão` e
+`docs(pneus): registre efeitos das janelas após relargadas`.
+
+## 18/09/2026 — SC/VSC e comparação de estimadores (#63)
+
+Registrado protocolo em `docs/protocolo-pneus-sc-estimadores.md` antes dos
+resultados. Implementados `application/compare_tyre_estimators.py`, CLI homônimo
+e cinco testes. Detector 4/6/7→1 com vermelho cancelando, episódio aberto sem
+retomada inventada, sequence canônico auditado e união de janelas. Encontrados
+10 retornos em oito eventos; mensagens de direção preservadas para inspeção.
+
+Janela primária SC/VSC=2, sobre Aborted→Started=2, retira mais 238 voltas e
+reduz 768→764 ajustes. Mediana das inclinações entre pares menos sensível à
+retirada de uma volta em 524/749 stints pareados. Benchmark por evento deixado
+fora usa âncora nas primeiras cinco voltas e teste nas seguintes: 715 stints,
+11.852 voltas, 17 eventos. OLS e robusto vencem constante em 10/17 eventos;
+deltas medianos −14,33/−10,73 ms, intervalos exploratórios incluindo zero.
+Robusto não demonstrou superioridade preditiva universal. Não exportados
+coeficientes ao core. Próximo passo: recorte circuito/condições e ancoragem
+compatível; contrato experimental pode usar parâmetros assumidos identificados.
+
+Guia: `docs/pneus-sc-vsc-estimadores.md`. Artefatos:
+`data/curated/tyre-estimators/estimators-55890223ccfd456eae530045a1965760/`.
+Três gráficos inspecionados; JSON/três CSVs idênticos em duas execuções.
+182 testes sem falhas, 13 ignorados; Ruff/format/whitespace aprovados.
+Backlog regenerado com novos comentários da issue #13; separar esse diff
+em commit de espelho do backlog. Sem commits/push/comentários GitHub; publicar
+andamento na #63 quando autorizado. 
+
+## Reprodução volta a volta na TrackView — 2026-10-16 (-03:00)
+
+Issue #6 (sub-issues #16/#18), responsável @ViniciusFCoracin; trabalho de
+@guilherme-webster na branch local `6-reproducao-volta-a-volta`, a partir da
+`develop` em `f00f599`. Etapa 1 do plano de levar `modelagem-heuristica.md` à
+interface.
+
+- `frontend/arcade/race_playback.py` (puro, sem Arcade) monta a linha do tempo
+  de cada carro a partir de `history[].cars[].total_time_ms`. A `TrackView`
+  passa a posicionar os carros por ela, em vez da velocidade constante de
+  `lap_time_ms`. Ultrapassagens, perdas nos boxes e o agrupamento sob SC
+  aparecem na pista; quem abandona some no fim da última volta registrada;
+  classificação e intervalos são ao vivo e coincidem com a classificação final
+  do motor.
+- A compressão do SC pode pôr o fim de volta de um carro muito atrasado antes do
+  anterior; o degrau é tratado como avanço instantâneo, nunca como recuo.
+- Verificações: 18 testes novos, incluindo contrato com a saída real do motor
+  detalhado. Suíte com 460 testes, 35 ignorados e 3 erros preexistentes por
+  falta de `fastapi` no Python do sistema (`uv` ausente nesta máquina). Ruff
+  check passou. Smoke test da `TrackView` com stub do Arcade; a janela real não
+  foi aberta.
+- Etapa 2 (sub-issue #21): `frontend/arcade/race_control_feed.py` (puro)
+  traduz `race_control_by_lap` e `race_control_events` em faixa de status
+  (verde, amarela, VSC, SC, vermelha, relargada), pista tingida e registro das
+  últimas mensagens (contato, batida, quebra, acionamento, escalada,
+  prorrogação, fim e relargada). Evento da volta L aparece quando o líder
+  completa L; o status segue a volta em andamento do líder.
+- Verificações: 28 testes novos nas duas etapas, inclusive contrato com todos os
+  tipos de evento de `race_control.step`. Suíte com o venv de
+  `../mc857-modelagem-pilotos` (Arcade 3.3.3, FastAPI): 486 testes, 35
+  ignorados, 2 erros preexistentes porque o serviço grava em `/data/simulation`
+  (caminho do container). Janela real do Arcade aberta com geometria do fixture
+  `trotman_v128_tracks_2025` e corrida do motor; capturas conferidas sob
+  amarela, SC e relargada.
+- Etapa 3 (sub-issue #18): o caso de uso publica `starting_grid` (posição e
+  composto de largada) no resultado. A classificação mostra composto, idade
+  do pneu, paradas, "BOX" durante a volta que termina em parada, posições
+  ganhas ou perdidas e a causa do abandono. Colunas desenhadas como textos
+  separados (a fonte "monospace" não é monoespaçada aqui), paleta com 20
+  cores e pista desenhada à direita da tabela.
+- Fluxo completo validado no Docker: `POST /api/history/build`, grid manual
+  com os pares da última etapa de 2024, `POST /catalog/grid/run` em
+  `circuit:24` e `TrackView` lendo a corrida salva via HTTP. O container roda
+  como root, então `data/curated/history.sqlite` e `data/simulation/` ficaram
+  com dono root no host.
+- Observação de modelagem, sem alteração: nessa corrida 12 de 20 carros
+  pararam (MEDIUM -> HARD) entre as voltas 5 e 10 de 58; vale revisar a
+  regra econômica de `HeuristicPitStrategy`.
+- Suíte: 495 testes, 35 ignorados, os mesmos 2 erros de `/data/simulation`.
+- Etapa 4 (#2/#71): o "Iniciar" da `ParametersView` roda o plano no backend
+  numa thread (`frontend/arcade/race_launcher.py`, puro): reutiliza o grid
+  atual ou cria um aleatório de 20 pilotos (404/409), roda cada etapa com
+  voltas, pista e faixas de clima ("Seco em todas" força seco) e abre a
+  `TrackView` da primeira etapa; as demais ficam em "Trocar corrida". Origem
+  do grid e opções ainda não suportadas (intervalo de sessão, largada lançada)
+  aparecem como avisos na tela da corrida. `track_client` ganhou `GET/POST
+  /catalog/grid`, `POST /catalog/grid/run` e `BackendError` com o `detail`.
+- Verificações: 13 testes puros e 2 de GUI novos; suíte com 510 testes, 37
+  ignorados (GUI sem `ARCADE_GUI_TEST`) e os 2 erros de `/data/simulation`.
+  Com `ARCADE_GUI_TEST=1`, `test_parameters_view` tem 3 falhas que já
+  existiam na `HEAD`. Ponta a ponta no app real contra o backend em Docker:
+  Interlagos, 30 voltas, chuva leve da 15 em diante.
+- Limitações: o preset ("Corrida livre"/"GP de São Paulo 2024") ainda não
+  escolhe o grid; regras de pontuação e desempate do torneio não são
+  calculadas; da `TrackView` não há volta para a configuração.
+- Torneio: `f1_simulator.domain.championship` calcula a tabela (pontos F1
+  25-18-...-1 sem volta rápida, abandono não pontua, desempate por média ou
+  vitórias) e é exposto em `POST /championship/standings`. O frontend não
+  importa o núcleo (ADR 0004; a imagem do frontend não tem `f1_simulator`).
+  A `TrackView` ganhou "Próxima etapa"/"Resultado do torneio" e o título
+  "Etapa i/N · pista"; `TournamentResultView` mostra a tabela, com "Voltar à
+  última etapa", "Corridas salvas" e "Nova simulação".
+- Verificações: 532 testes, 37 ignorados, os 2 erros de `/data/simulation`;
+  GUI com as 3 falhas preexistentes. Ponta a ponta no app real: Suzuka +
+  Interlagos, 15 voltas, navegação e tabela final conferidas.
+- Etapa 5 (+ backend da 6): `POST /catalog/grid` ganhou o modo `race`
+  (largada histórica via `starting_grid_pair_ids`; pit lane e sem posição ao
+  fim; carro compartilhado conta a primeira entrada) e a resposta do grid traz
+  `profile` (caracterização) e `profiles_disclaimer`; `/api/history/races`
+  aceita `season`. Tela "Pilotos e grid" (`grid_view.py`, estado puro em
+  `grid_editor.py`): aleatório ou largada de cada etapa de 2024, tabela com
+  arquétipo e atributos coloridos pela origem, painel com perfil, −/+ e
+  `PATCH`. Botão na configuração, abaixo das regras.
+- Defeitos achados no teste real e corrigidos: `GridDraft` com `slots` sem o
+  campo `_index`; `HistoricalRecord` sem `.get` (o teste com dicts não pegava;
+  o falso agora só indexa).
+- Verificações: suíte e GUI sem regressões (mesmos 2 erros de
+  `/data/simulation` e 3 falhas de GUI preexistentes). Ponta a ponta: largada
+  de São Paulo 2024 conferida contra a real, edição e gravação de
+  agressividade.
+- Pendente: limitações de pneus/severidade (#40) e ponto de volta rápida.
+  Commits locais, sem push nem comentário no GitHub; levar este registro à
+  #2, #6, #18, #21 e #71.
+
