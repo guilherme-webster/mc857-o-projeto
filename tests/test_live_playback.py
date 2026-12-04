@@ -3,8 +3,8 @@ fatias de trajetoria e preencher com o resultado completo no lugar.
 
 As invariantes: (1) da para construir so com trajetoria parcial e total_laps,
 sem levantar erro; (2) ``extend_live`` anexa pontos e ``live_edge_ms`` acompanha
-a menor borda; (3) ``fill_history`` encerra o modo ao vivo e habilita a
-classificacao, no mesmo objeto.
+a menor borda; (3) ``build_full_cars`` + ``apply_full_cars`` encerram o modo ao
+vivo e habilitam a classificacao, no mesmo objeto.
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ class LivePlaybackTest(unittest.TestCase):
         self.assertEqual(playback.live_edge_ms, 2000)
         self.assertAlmostEqual(playback.car("a").spatial_at(2000).distance_m, 400.0)
 
-    def test_fill_history_ends_live_and_enables_standings(self):
+    def test_full_cars_end_live_and_enable_standings(self):
         race_live = {
             "total_laps": 1,
             "track_space_2d": {"lap_length_m": 1000.0},
@@ -106,7 +106,8 @@ class LivePlaybackTest(unittest.TestCase):
                 }
             ],
         }
-        playback.fill_history(full)
+        # Mesmo caminho da tela ao vivo (``TrackView``): montar e depois trocar.
+        playback.apply_full_cars(playback.build_full_cars(full), full)
         self.assertFalse(playback.is_live)
         standings = playback.standings(60000.0)
         self.assertEqual([row.driver_id for row in standings][:2], ["a", "b"])
