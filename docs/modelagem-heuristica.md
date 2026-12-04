@@ -378,9 +378,10 @@ Valores escolhidos, não medidos (`assumed`), declarados em `assumptions`
   neutralização o pelotão volta ao centro.
 - **Fila nos boxes:** o carro barrado após avançar parte do passo registra a
   velocidade média do passo, e não zero.
-- **Limitação conhecida:** a variação de ritmo nos boxes usa `hash()` do Python,
-  que muda entre processos; a mesma semente pode divergir após reiniciar o
-  backend.
+- **Ritmo nos boxes:** cada piloto tem um `pit_pace` em [0, 1], sorteado pela
+  semente da corrida em um fluxo próprio (`pit-lane-pace:<piloto>`), que dá a
+  velocidade de cruzeiro entre ~66 e ~76 km/h na entrada. Não usa `hash()` do
+  Python: a mesma semente reproduz a corrida depois de reiniciar o backend.
 
 `HeuristicPitStrategy` decide no início de cada volta:
 
