@@ -53,6 +53,20 @@ class SpeedBreakdownTyreTest(unittest.TestCase):
         self.assertAlmostEqual(dry.penalties["tyre"], 1000 / 101000)
         self.assertAlmostEqual(wet.penalties["tyre"], 1000 / 111000)
 
+    def test_rain_on_the_straight_is_not_moved_to_the_transient(self):
+        # O motor cobra a chuva por igual: um carro no regime nao tem transitorio.
+        race = {"speed_breakdown": {"cars": {"a": {
+            "v_max_kmh": 360,
+            "laps": {"1": {"speed_scale": 0.8, "delta_shares": {
+                "tyre": 0, "fuel": 0, "weather": 0.2, "race_control": 0,
+            }}},
+        }}}}
+        result = SpeedBreakdownReader(race).at(
+            "a", distance_m=0, speed_kmh=288, lap=1
+        )
+        self.assertAlmostEqual(result.penalties["weather"], 0.2)
+        self.assertAlmostEqual(result.transient, 0.0)
+
     def test_old_noise_share_is_ignored_and_absorbed_by_the_transient(self):
         # Corridas salvas antes da remocao do ruido de ritmo trazem a fatia
         # ``noise``; ela nao vira fatia propria e a soma continua fechando.

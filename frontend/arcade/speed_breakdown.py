@@ -33,13 +33,6 @@ from dataclasses import dataclass
 #: velocidade efetiva para o topo da barra.
 PENALTY_FACTORS = ("tyre", "fuel", "weather", "race_control")
 
-#: Piso da fatia de clima na reta, como fracao do clima medio da volta. A chuva
-#: concentra a perda nas curvas (``mu``), mas a reta nao e imune (aquaplanagem,
-#: tracao na saida): com 0.15, a reta mostra ~15% do clima medio e as curvas o
-#: resto. So afeta a EXIBICAO da decomposicao; a fisica do movimento nao muda.
-WEATHER_STRAIGHT_SHARE = 0.15
-
-
 @dataclass(frozen=True, slots=True)
 class SpeedBreakdown:
     """Fatias da velocidade de um carro num instante, em fracao de ``v_max``.
@@ -208,44 +201,12 @@ class SpeedBreakdownReader:
         # podem se cancelar, e a divisao por quase zero explode a barra.
         penalties = {k: ceiling_frac * shares.get(k, 0.0) for k in PENALTY_FACTORS}
 
-        # Clima por ponto: a chuva reduz o ``mu``, que derruba a velocidade de
-        # CURVA (depende de ``mu``) e mexe pouco na de RETA (limitada por
-        # potencia/arrasto, mas nao imune -- aquaplanagem e tracao na saida
-        # ainda custam). O motor entrega so o efeito medio da volta; aqui a
-        # fatia de clima e reponderada pela curvatura local.
-        #
-        # O peso mistura uma parcela UNIFORME (vale na reta tambem) com uma por
-        # CURVATURA (``corner / corner_medio``, grande na curva, 0 na reta):
-        #   peso = WEATHER_STRAIGHT_SHARE * 1 + (1 - WEATHER_STRAIGHT_SHARE) * curva
-        # Ambos os termos tem media 1 na volta, entao qualquer mistura PRESERVA
-        # a media (o clima total da volta nao muda). ``WEATHER_STRAIGHT_SHARE``
-        # e o piso na reta: com 0.15, a reta sente ~15% do clima medio e a curva
-        # leva o resto. A diferenca para a parcela uniforme vai para
-        # ``transient``, entao as demais fatias NAO mudam e a soma segue ~1.0.
-        weather_uniform = penalties.get("weather", 0.0)
-        # O controle de prova fica fora do peso: limitar o ritmo nao muda a chuva.
-        curve_term = corner / max(
-            1e-6,
-            1.0 - speed_scale - shares.get("race_control", 0.0),
-            shares.get("weather", 0.0),
-        )
-        curve_weight = (
-            WEATHER_STRAIGHT_SHARE + (1.0 - WEATHER_STRAIGHT_SHARE) * curve_term
-        )
-        weather_by_point = weather_uniform * curve_weight
-        # A chuva nao tira mais do que a curva e as demais parcelas deixaram.
-        left = ceiling_frac - sum(
-            value for key, value in penalties.items() if key != "weather"
-        )
-        weather_by_point = min(weather_by_point, max(weather_uniform, left))
-        penalties["weather"] = weather_by_point
-        weather_shift = weather_by_point - weather_uniform
-
         # Velocidade de regime do ponto (teto reduzido pelas condicoes) versus a
-        # velocidade real agora: o vao e o transitorio de aceleracao/frenagem,
-        # o que falta (ou sobra) para o carro atingir o regime naquele ponto.
-        # ``weather_shift`` corrige o regime pela redistribuicao do clima acima.
-        target = ceiling_frac * speed_scale - weather_shift
+        # velocidade real agora: o vao e o transitorio. Todas as parcelas, a
+        # chuva inclusive, aparecem como o motor as aplica (``speed_scale`` vale
+        # igual em reta e curva); redistribui-las so na exibicao jogaria a perda
+        # real no transitorio.
+        target = ceiling_frac * speed_scale
         effective = max(0.0, speed_kmh / v_max)
         # Corridas salvas antes da remocao do ruido de ritmo trazem a fatia
         # ``noise`` dentro de ``speed_scale``; sem fatia propria, ela vai para o
