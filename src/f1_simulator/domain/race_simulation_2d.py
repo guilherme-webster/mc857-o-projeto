@@ -172,6 +172,27 @@ WEATHER = "WEATHER"
 ASSUMED_WEATHER_CRASH_BASE_PER_LAP = 0.00025
 WEATHER_CRASH_PARAMETER_VERSION = "assumed-weather-crash-v4"
 
+#: Quanto da perda de ritmo na chuva um piloto recupera por ponto de
+#: agressividade acima de 1,0 (e perde a mais por ponto abaixo). Escolhido, nao
+#: medido: na faixa de 0,6 a 1,5 e com chuva custando 20% da velocidade, separa
+#: os extremos em cerca de 1%. O risco nao e tocado aqui: o erro de pilotagem ja
+#: cresce com a agressividade.
+ASSUMED_WET_AGGRESSION_GAIN = 0.05
+WET_AGGRESSION_VERSION = "assumed-wet-aggression-v1"
+
+
+def wet_loss_ms(weather_ms: float, water: float, aggression: float) -> float:
+    """Perda por clima da volta ajustada pela agressividade do piloto.
+
+    So atua com agua na pista e sobre perdas: pista seca (inclusive o efeito da
+    borracha) e ganhos passam sem mudanca.
+    """
+
+    if water <= 0.0 or weather_ms <= 0.0:
+        return weather_ms
+    return weather_ms * (1.0 - ASSUMED_WET_AGGRESSION_GAIN * (aggression - 1.0))
+
+
 #: Regra do instante do abandono mecanico e por chuva (ADR 0017). O sorteio
 #: continua por volta, no cruzamento da linha da volta ``n``, com o mesmo
 #: rotulo e o mesmo risco. Se ``u < risco``, a falha e AGENDADA para a volta
@@ -1101,6 +1122,7 @@ def simulate_2d_race(
             )
         weather_ms = 0.0
         grip_factor = 1.0
+        water = 0.0
         if live_track is not None:
             water = live_track.surface_water
             track_grip = live_track.grip_factor
@@ -1151,6 +1173,8 @@ def simulate_2d_race(
                 0.0, grip_laps[did].delta_ms(grip_factor) - before
             )
             tyre_ms += tyre_temperature_ms
+        # Depois da temperatura: o ajuste vale so para a parcela do clima.
+        weather_ms = wet_loss_ms(weather_ms, water, aggression_by_id.get(did, 1.0))
         penalty = tyre_ms + fuel_ms + weather_ms
         on_track_ms = (base + penalty) * eff.lap_time_factor + eff.lap_time_loss_ms
         car.speed_scale = base / on_track_ms if on_track_ms > 0 else 1.0
@@ -2330,6 +2354,15 @@ def simulate_2d_race(
                         "real; dentro da pit lane a falha e adiada ate a "
                         "volta a pista. O incidente vai para a volta da "
                         "corrida em andamento."
+                    ),
+                },
+                "wet_aggression": {
+                    "origin": "assumed",
+                    "parameter_version": WET_AGGRESSION_VERSION,
+                    "gain_per_point": ASSUMED_WET_AGGRESSION_GAIN,
+                    "rationale": (
+                        "Com agua na pista, a perda de ritmo do clima e "
+                        "multiplicada por 1 - ganho * (agressividade - 1)."
                     ),
                 },
                 "weather_crash": {
