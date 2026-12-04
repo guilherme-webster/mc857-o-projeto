@@ -10,6 +10,7 @@ from f1_simulator.domain.strategy import (
     HeuristicPitStrategy,
     NoStopStrategy,
     PlannedStopStrategy,
+    SpatialPitPlanningParameters,
     StrategyState,
     TyreLifeStrategy,
 )
@@ -312,6 +313,102 @@ class VariationAndCompatibilityTest(unittest.TestCase):
         tyre_life = TyreLifeStrategy(model, "HARD")
         self.assertFalse(tyre_life.decide(young).pit)
         self.assertTrue(tyre_life.decide(old).pit)
+
+
+def interlagos_like():
+    """Compostos do ``model-v1`` e a pista de Interlagos (perda e severidade).
+
+    Valores reais em vez de contas inteiras: o agrupamento so aparece com a
+    vida tipica, o ritmo e a perda de boxes nas proporcoes da corrida.
+    """
+
+    model = parameters(
+        compounds=(
+            CompoundParameters("SOFT", -450.0, 49.345, 0.0, 14),
+            CompoundParameters("MEDIUM", 0.0, 30.841, 0.0, 22),
+            CompoundParameters("HARD", 450.0, 18.505, 0.0, 37),
+        ),
+        reference_compound="MEDIUM",
+    )
+    return model, track(pit_loss_ms=22_346.5, tyre_severity=1.356)
+
+
+def hard_state(*, lap_number: int, age_laps: int, total_laps: int = 71) -> StrategyState:
+    """Segundo stint de HARD, com a regra de dois compostos ja cumprida."""
+
+    return StrategyState(
+        lap_number=lap_number,
+        total_laps=total_laps,
+        tyre=TyreSet("HARD", age_laps),
+        stops_made=1,
+        neutralization=None,
+        pit_loss_factor=1.0,
+        compounds_used=("MEDIUM", "HARD"),
+        free_tyre_change=False,
+    )
+
+
+class CostCompoundChoiceTest(unittest.TestCase):
+    """Abordagem B: o composto da parada sai do custo, nao do degrau da vida."""
+
+    def first_stop(self, choice: str, age_at_lap_30: int) -> tuple[int, str]:
+        model, circuit = interlagos_like()
+        strategy = HeuristicPitStrategy(model, circuit, compound_choice=choice)
+        for lap in range(30, 72):
+            decision = strategy.decide(
+                hard_state(lap_number=lap, age_laps=age_at_lap_30 + lap - 30)
+            )
+            if decision.pit:
+                return lap, decision.compound
+        self.fail(f"{choice}: HARD de {age_at_lap_30} voltas nao parou")
+
+    def test_cost_choice_spreads_stops_that_the_threshold_synchronises(self) -> None:
+        ages = range(13, 20)
+
+        # Degrau: com 22 voltas pela frente o MEDIUM passa a cobrir o resto e
+        # o ganho de parar salta ~6 s para todos; sete HARD de idades
+        # diferentes param juntos na volta 49.
+        threshold = [self.first_stop("threshold", age) for age in ages]
+        self.assertEqual(threshold, [(49, "MEDIUM")] * 7)
+
+        # Custo: o ganho cresce aos poucos e quem tem o pneu mais velho cruza
+        # a margem antes. O MEDIUM ja e escolhido alem da vida tipica (ate 27
+        # voltas pela frente), pagando a fracao de parada futura.
+        cost = [self.first_stop("cost", age) for age in ages]
+        self.assertEqual([lap for lap, _ in cost], [49, 48, 47, 46, 46, 45, 44])
+        self.assertEqual({compound for _, compound in cost}, {"MEDIUM"})
+
+    def test_cost_choice_takes_medium_past_its_life_only_when_cheaper(self) -> None:
+        model, circuit = interlagos_like()
+        threshold = HeuristicPitStrategy(model, circuit)
+        cost = HeuristicPitStrategy(model, circuit, compound_choice="cost")
+
+        # 25 voltas pela frente: o degrau exige HARD (o MEDIUM vive 22); pelo
+        # custo, 3 voltas alem da vida (3/22 de parada) ainda valem os 0,45 s
+        # por volta do MEDIUM.
+        at_25 = hard_state(lap_number=46, age_laps=40)
+        self.assertEqual(threshold.decide(at_25).compound, "HARD")
+        self.assertEqual(cost.decide(at_25).compound, "MEDIUM")
+
+        # 31 voltas pela frente: 9 alem da vida ja custam mais que o ritmo.
+        at_31 = hard_state(lap_number=40, age_laps=40)
+        self.assertEqual(cost.decide(at_31).compound, "HARD")
+
+    def test_compound_choice_is_validated_and_only_the_2d_uses_cost(self) -> None:
+        model, circuit = interlagos_like()
+        with self.assertRaises(ValueError):
+            HeuristicPitStrategy(model, circuit, compound_choice="step")
+        with self.assertRaises(ValueError):
+            SpatialPitPlanningParameters(compound_choice="step")
+
+        # O motor por volta constroi a estrategia sem o argumento: degrau.
+        default = HeuristicPitStrategy(model, circuit)
+        self.assertEqual(
+            default.decide(hard_state(lap_number=46, age_laps=40)).compound, "HARD"
+        )
+        planning = SpatialPitPlanningParameters()
+        self.assertEqual(planning.compound_choice, "cost")
+        self.assertEqual(planning.parameter_version, "spatial-pit-planning-v2")
 
 
 if __name__ == "__main__":

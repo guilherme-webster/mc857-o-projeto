@@ -767,6 +767,7 @@ def simulate_2d_race(
                 weather_reaction_laps=entry.get("weather_reaction_laps", 0),
                 weather_hesitation=entry.get("weather_hesitation", 0.0),
                 opportunistic_fraction=entry.get("opportunistic_fraction"),
+                compound_choice=pit_planning.compound_choice,
             )
             strategy_plans[did] = {
                 "mode": "custom" if entry.get("strategy") is not None else "heuristic",

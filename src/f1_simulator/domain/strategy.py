@@ -38,6 +38,9 @@ _DEFAULT_DRY_COMPOUNDS = ("SOFT", "MEDIUM", "HARD")
 
 #: Tolerancia de ponto flutuante para comparar massas de combustivel (kg).
 _KG_TOLERANCE = 1e-9
+#: Como a parada escolhe o composto seco: ``threshold`` e o degrau da vida
+#: tipica (motor por volta); ``cost`` compara o custo de cada composto (2D).
+_COMPOUND_CHOICES = ("threshold", "cost")
 _HEURISTIC_PIT_RATIONALE = (
     "Hipotese heuristica, nao calibrada: compara a degradacao acumulada ate o "
     "fim com a perda de boxes, aproveita neutralizacoes e preserva a regra de "
@@ -483,11 +486,17 @@ class SpatialPitPlanningParameters:
     desgaste real determina quando o carro o atinge; a preferência individual
     usa o offset já existente, sorteado na composição. Não força voltas únicas:
     carros com decisões semelhantes ainda podem parar juntos, como sob SC.
+
+    ``compound_choice`` é repassado a :class:`HeuristicPitStrategy`. No 2D vale
+    ``"cost"`` (v2): o composto da parada é o de menor custo até o horizonte,
+    não o primeiro cuja vida típica cobre o restante. O degrau antigo virava a
+    conta de todos os carros na mesma volta e os mandava juntos aos boxes.
     """
 
     compulsory_change_fraction: float = 0.5
+    compound_choice: Literal["threshold", "cost"] = "cost"
     origin: Literal["heuristic"] = "heuristic"
-    parameter_version: str = "spatial-pit-planning-v1"
+    parameter_version: str = "spatial-pit-planning-v2"
 
     def __post_init__(self) -> None:
         value = self.compulsory_change_fraction
@@ -498,6 +507,8 @@ class SpatialPitPlanningParameters:
             or not 0 < value < 1
         ):
             raise ValueError("compulsory_change_fraction deve estar em (0, 1)")
+        if self.compound_choice not in _COMPOUND_CHOICES:
+            raise ValueError("compound_choice deve ser 'threshold' ou 'cost'")
         if (
             self.origin != "heuristic"
             or not isinstance(self.parameter_version, str)
@@ -644,6 +655,17 @@ class HeuristicPitStrategy:
     por exposição acumulada antes do prazo final. ``None`` mantém a política
     por volta; o orçamento não altera o desgaste real nem exige voltas únicas.
 
+    ``compound_choice`` define o composto da parada de pneus. ``"threshold"``
+    (padrao, politica do motor por volta) pega o primeiro composto cuja vida
+    tipica cobre o restante: um degrau que muda na mesma volta para todos os
+    carros. ``"cost"`` (2D) pega o de menor custo no horizonte da decisao:
+    ritmo e degradacao do composto novo, com a gestao do piloto, mais
+    ``perda de boxes * excesso / vida`` pelas voltas alem da vida tipica (cada
+    volta a mais consome uma fracao de uma parada futura). O custo e continuo
+    no numero de voltas, entao o ganho de parar cresce aos poucos e cada carro
+    cruza o limite quando o proprio pneu fica caro. O horizonte e o do degrau:
+    o restante, limitado a maior vida tipica entre os candidatos.
+
     Nas ultimas voltas configuradas, uma parada normal e recusada. A excecao de
     seguranca ocorre quando o jogo ja ultrapassou sua vida tipica por mais que
     toda essa janela: usar o proprio tamanho da janela evita esconder outro
@@ -681,6 +703,7 @@ class HeuristicPitStrategy:
         "_track",
         "_tyre_management_factor",
         "_compulsory_wear_target_laps",
+        "_compound_choice",
         "_weather_switch_bias",
         "_weather_reaction_laps",
         "_weather_hesitation",
@@ -706,6 +729,7 @@ class HeuristicPitStrategy:
         weather_reaction_laps: int = 0,
         weather_hesitation: float = 0.0,
         opportunistic_fraction: float | None = None,
+        compound_choice: Literal["threshold", "cost"] = "threshold",
     ) -> None:
         """Construa uma politica pura e valide todo o catalogo antes da corrida.
 
@@ -762,6 +786,8 @@ class HeuristicPitStrategy:
                 or value <= 0
             ):
                 raise ValueError(f"{name} deve ser positivo e finito")
+        if compound_choice not in _COMPOUND_CHOICES:
+            raise ValueError("compound_choice deve ser 'threshold' ou 'cost'")
         if set(compounds) & set(WET_COMPOUNDS):
             raise ValueError("dry_compounds nao pode conter pneus de chuva")
         for compound in WET_COMPOUNDS:
@@ -775,6 +801,7 @@ class HeuristicPitStrategy:
         self._dry_compounds = compounds
         self._fuel_traits = fuel_traits
         self._compulsory_wear_target_laps = compulsory_wear_target_laps
+        self._compound_choice = compound_choice
         self._wet_tyres = wet_tyres
         self._reference_lap_ms = float(reference_lap_ms)
         self._weather_switch_bias = float(weather_switch_bias)
@@ -924,9 +951,16 @@ class HeuristicPitStrategy:
 
         needs_second_compound = self._needs_second_compound(state)
         remaining_after_current = state.total_laps - state.lap_number
-        next_compound = self._next_compound(
-            remaining_after_current, state.tyre.compound, needs_second_compound
-        )
+        if self._compound_choice == "cost":
+            horizon_laps = self._cost_horizon_laps(state, needs_second_compound)
+            next_compound = self._cheapest_compound(
+                state.tyre.compound, needs_second_compound, horizon_laps
+            )
+        else:
+            next_compound = self._next_compound(
+                remaining_after_current, state.tyre.compound, needs_second_compound
+            )
+            horizon_laps = self._stint_horizon_laps(state, next_compound)
 
         # A volta imediatamente anterior a zona sem paradas e a ultima chance
         # deterministica de cumprir a regra de dois compostos secos.
@@ -942,7 +976,6 @@ class HeuristicPitStrategy:
             )
 
         decision_age_laps = max(0, state.effective_tyre_age - self._offset_laps)
-        horizon_laps = self._stint_horizon_laps(state, next_compound)
         if state.free_tyre_change:
             if self._free_change_is_convenient(
                 state, decision_age_laps, next_compound, horizon_laps
@@ -1027,6 +1060,69 @@ class HeuristicPitStrategy:
             ).typical_stint_laps,
         )
 
+    def _cost_horizon_laps(
+        self, state: StrategyState, needs_second_compound: bool
+    ) -> int:
+        """Horizonte do degrau sem depender do composto escolhido.
+
+        O degrau usa ``min(restante, vida do escolhido)``, e o escolhido cobre o
+        restante ou e o de maior vida; os dois casos dao ``min(restante, maior
+        vida)``. Fixar o horizonte antes da escolha deixa a comparacao entre
+        compostos justa e sem salto quando a escolha muda.
+        """
+
+        candidates = self._dry_candidates(state.tyre.compound, needs_second_compound)
+        longest = max(
+            candidates,
+            key=lambda compound: self._parameters.compound(
+                compound
+            ).typical_stint_laps,
+        )
+        return self._stint_horizon_laps(state, longest)
+
+    def _cheapest_compound(
+        self, current_compound: str, needs_second_compound: bool, horizon_laps: int
+    ) -> str:
+        """Composto de menor custo no horizonte; empate fica com o mais macio."""
+
+        return min(
+            self._dry_candidates(current_compound, needs_second_compound),
+            key=lambda compound: self._new_tyre_cost_ms(compound, horizon_laps),
+        )
+
+    def _dry_candidates(
+        self, current_compound: str, needs_second_compound: bool
+    ) -> tuple[str, ...]:
+        """Compostos secos permitidos, do macio ao duro (regra de dois compostos)."""
+
+        return tuple(
+            compound
+            for compound in self._dry_compounds
+            if not needs_second_compound or compound != current_compound
+        )
+
+    def _new_tyre_cost_ms(self, compound: str, laps: int) -> float:
+        """Jogo novo por ``laps`` voltas, mais o excesso sobre a vida tipica."""
+
+        return sum(
+            self._adjusted_tyre_penalty_ms(compound, age_laps)
+            for age_laps in range(laps)
+        ) + self._overlife_cost_ms(compound, laps)
+
+    def _overlife_cost_ms(self, compound: str, laps: int) -> float:
+        """Voltas alem da vida tipica consomem uma fracao de parada futura.
+
+        Cada volta a mais custa ``perda de boxes / vida``: continuo no numero
+        de voltas, sem o degrau de "cobre ou nao cobre". A perda e a normal,
+        sem o desconto de SC/VSC, porque a parada evitada seria no futuro. Na
+        politica de degrau e sempre zero, para preservar o motor por volta.
+        """
+
+        if self._compound_choice != "cost":
+            return 0.0
+        life = self._parameters.compound(compound).typical_stint_laps
+        return self._track.pit_loss_ms * max(0, laps - life) / life
+
     def _adjusted_tyre_penalty_ms(self, compound: str, age_laps: float) -> float:
         """Aplique gestao a degradacao sem distorcer o ritmo do composto novo."""
 
@@ -1067,10 +1163,7 @@ class HeuristicPitStrategy:
         current_lap_ms = self._adjusted_tyre_penalty_ms(
             state.tyre.compound, decision_age_laps
         )
-        new_tyre_ms = sum(
-            self._adjusted_tyre_penalty_ms(next_compound, age_laps)
-            for age_laps in range(horizon_laps)
-        )
+        new_tyre_ms = self._new_tyre_cost_ms(next_compound, horizon_laps)
         pit_loss_ms = self._track.pit_loss_ms * state.pit_loss_factor
         return current_lap_ms + new_tyre_ms + pit_loss_ms
 
@@ -1083,10 +1176,7 @@ class HeuristicPitStrategy:
     ) -> bool:
         """Compare a troca de bandeira vermelha, efetiva antes da proxima volta."""
 
-        new_tyre_ms = sum(
-            self._adjusted_tyre_penalty_ms(next_compound, age_laps)
-            for age_laps in range(horizon_laps + 1)
-        )
+        new_tyre_ms = self._new_tyre_cost_ms(next_compound, horizon_laps + 1)
         return self._old_tyre_cost_ms(state, decision_age_laps, horizon_laps) > (
             new_tyre_ms + self._heuristics.decision_margin_ms
         )

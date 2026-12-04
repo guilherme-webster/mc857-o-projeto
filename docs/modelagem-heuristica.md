@@ -359,10 +359,25 @@ abaixo continuam exclusivos do motor por volta; no 2D o esforço menor produz
 a economia. Fórmulas e limites em [consumo-desgaste-dinamicos.md](consumo-desgaste-dinamicos.md).
 
 A primeira troca obrigatória no 2D usa um orçamento de desgaste, com preferência
-individual semeada de ±2 voltas equivalentes (`spatial-pit-planning-v1`). Assim,
+individual semeada de ±2 voltas equivalentes (`spatial-pit-planning-v2`). Assim,
 o grid não precisa inteiro aguardar o último prazo comum para usar o segundo
 composto. O prazo de segurança permanece, e decisões coincidentes continuam
 possíveis. O motor por volta conserva sua política anterior.
+
+Na v2 (`compound_choice="cost"`), o composto da parada no 2D é o de menor
+custo no horizonte da decisão, e não mais o primeiro cuja vida típica cobre o
+restante. O custo soma ritmo e degradação do jogo novo (com a gestão do
+piloto) e, por volta além da vida típica, `pit_loss_ms / vida`: cada volta a
+mais consome uma fração de uma parada futura. O degrau antigo mudava a conta
+de todos na mesma volta: com 22 voltas pela frente o MEDIUM passava a cobrir o
+resto, o ganho de parar saltava uns 6 s e pilotos com HARD de idades
+diferentes entravam juntos nos boxes (em Interlagos, quatro na volta 49). Com
+o custo, o ganho cresce aos poucos e cada carro para quando o próprio pneu
+fica caro. Em Interlagos o MEDIUM passa a ser escolhido com até 26 a 29 voltas
+pela frente, conforme a gestão do piloto, e o SOFT com até 16 ou 17. Ainda
+há um pico do ganho quando o restante é igual à vida típica do composto
+escolhido; pilotos que só cruzam a margem nesse pico ainda podem parar
+juntos.
 
 No motor 2D, o [ADR 0012](adr/0012-percurso-espacial-de-pit-lane.md) substitui
 a perda diluída por um percurso físico hipotético dos boxes. O carro entra
@@ -494,9 +509,10 @@ já que sem erro todo piloto para a tempo.
   impacto ou abandono saem do detector de contato.
 - Não há erro nos primeiros 500 m, na zona amarela, sob SC, VSC ou vermelha.
 
-**Ritmo nos boxes:** cada piloto sorteia pela semente um ritmo próprio, que
-leva o cruzeiro no pit lane a cerca de 66–76 km/h na entrada, com queda de até
-10% ao longo do percurso e leve oscilação.
+**Ritmo nos boxes:** cada piloto tem um `pit_pace` em [0, 1], sorteado pela
+semente da corrida em um fluxo próprio (`pit-lane-pace:<piloto>`), que dá a
+velocidade de cruzeiro entre ~66 e ~76 km/h na entrada. Não usa `hash()` do
+Python: a mesma semente reproduz a corrida depois de reiniciar o backend.
 
 ### 6.5 Reação ao clima (`heuristic-weather-reaction-v4`)
 
@@ -560,8 +576,10 @@ parada continuam valendo durante a espera.
 4. **Dois compostos** em pista seca: força a parada antes da janela final.
 5. **Variação por piloto** de ±2 voltas, sorteada fora da estratégia.
 
-Composto inicial: MEDIUM para todos (hipótese). Próximo composto: o mais macio
-cuja vida típica cobre o restante da corrida.
+Composto inicial: MEDIUM para todos (hipótese). Próximo composto: no motor por
+volta, o mais macio cuja vida típica cobre o restante da corrida; no 2D, o de
+menor custo no horizonte, com as voltas além da vida típica cobradas como
+fração de parada (seção 6).
 
 ### Com reabastecimento ligado (combustível por massa)
 
@@ -833,9 +851,10 @@ próprios parâmetros, não números fixos.
   ao passo de integração.
 - **Composto de largada fixo e médio quase sem volta.** Todos largam de MEDIUM
   no seco (hipótese; com chuva na volta 1, o pneu de chuva indicado). Enquanto a regra de dois compostos não foi cumprida, o médio fica
-  fora da escolha; depois vence o mais macio cuja vida típica (macio 14, médio
-  22, duro 37 voltas) cobre o restante. Por isso as paradas vão quase sempre
-  para HARD, ou para SOFT nas últimas 14 voltas.
+  fora da escolha; depois, no motor por volta, vence o mais macio cuja vida
+  típica (macio 14, médio 22, duro 37 voltas) cobre o restante. Por isso as
+  paradas vão quase sempre para HARD, ou para SOFT nas últimas 14 voltas. No
+  2D vence o de menor custo, que pode passar algumas voltas da vida típica.
 - **Severidade de pneu por circuito pouco confiável.** `tyre_severity` vem de
   `scripts/calibrate_model.py` (regressão por circuito dividida pela do campo,
   encolhida para 1,0 com peso `n/(n+1500)` e cortada em 0,30–2,50). Zandvoort
