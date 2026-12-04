@@ -43,6 +43,12 @@ def _run(on_trajectory_chunk=None, window_s=30.0, seed=7, on_meta=None):
     )
 
 
+def _is_metadata(key: str) -> bool:
+    """Chave de metadado da tela ao vivo (``__pit_events__``, ``__race_control__``)."""
+
+    return key.startswith("__") and key.endswith("__")
+
+
 class TrajectoryChunkEquivalenceTest(unittest.TestCase):
     def test_concatenated_chunks_reproduce_full_trajectories(self):
         chunks: list[dict] = []
@@ -52,9 +58,10 @@ class TrajectoryChunkEquivalenceTest(unittest.TestCase):
         rebuilt: dict[str, list] = {did: [] for did in full}
         for chunk in chunks:
             for did, points in chunk.items():
-                # ``__pit_events__`` e metadado da classificacao ao vivo, nao
-                # trajetoria: nao entra na reconstrucao da serie por carro.
-                if did == "__pit_events__":
+                # Chaves ``__...__`` (``__pit_events__``, ``__race_control__``)
+                # sao metadados da tela ao vivo, nao trajetoria: nao entram na
+                # reconstrucao da serie por carro.
+                if _is_metadata(did):
                     continue
                 rebuilt[did].extend(points)
 
@@ -106,7 +113,7 @@ class TrajectoryChunkEquivalenceTest(unittest.TestCase):
             out = {did: [] for did in keys}
             for chunk in chunks:
                 for did, points in chunk.items():
-                    if did == "__pit_events__":
+                    if _is_metadata(did):
                         continue
                     out[did].extend(points)
             return out
