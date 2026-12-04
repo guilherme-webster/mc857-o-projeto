@@ -53,7 +53,8 @@ em um fluxo por ID de piloto, independente da posição no grid e dos sorteios
 de incidentes. O desgaste real decide quando atingir o orçamento; não se
 marca uma volta única para todos. O último prazo para cumprir dois compostos
 e a restrição de parada nas voltas finais continuam valendo. Os coeficientes
-e os offsets aparecem em `pit_planning_2d` (`spatial-pit-planning-v1`).
+e os offsets aparecem em `pit_planning_2d` (`spatial-pit-planning-v2`, que também
+declara `compound_choice`).
 Estratégias explícitas são preservadas. Paradas iguais ainda são possíveis
 quando as decisões coincidirem ou um SC favorecer todos; não se sorteiam
 voltas diferentes apenas para produzir diversidade visual.
