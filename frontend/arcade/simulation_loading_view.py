@@ -78,6 +78,10 @@ _TRACK_BG = (30, 35, 45)
 _CAROUSEL_SIZE = 5
 # Segundos sem interacao ate o destaque passar ao piloto seguinte.
 _AUTO_STEP_S = 4.0
+# Duracao da transicao entre pilotos e paginas do carrossel, e quanto o piloto
+# novo desliza (unidades de design) enquanto aparece.
+_FADE_S = 0.45
+_SLIDE = 28
 # Titillium Web (licenca OFL, ao lado do arquivo): a familia que a Formula 1
 # usou antes da fonte propria, que e proprietaria e nao pode ser distribuida.
 # A regular so existe para o Arcade achar a familia: ele resolve o nome sem peso
@@ -134,6 +138,13 @@ def short_name(name: str) -> str:
     return f"{first[0]}. {rest.split()[-1]}" if rest else first
 
 
+def fade_progress(elapsed: float) -> float:
+    """0 no inicio e 1 no fim da transicao, com partida e chegada suaves."""
+
+    t = min(max(elapsed / _FADE_S, 0.0), 1.0)
+    return t * t * (3 - 2 * t)
+
+
 def stage_state(finished: bool, buffer: Mapping[str, Any] | None) -> str:
     """Estado de uma etapa para as setas: ``"done"``, ``"running"`` ou ``"missing"``.
 
@@ -184,6 +195,12 @@ class SimulationLoadingView(arcade.View):
         for font_file in _NUMBER_FONT_FILES:
             arcade.load_font(font_file)
         self._idle_s = 0.0  # tempo desde a ultima troca de piloto
+        # Transicoes: o que esta na tela, o que esta saindo e ha quanto tempo.
+        self._shown_driver: int | None = None
+        self._previous_driver: int | None = None
+        self._driver_fade_s = _FADE_S
+        self._shown_page: int | None = None
+        self._page_fade_s = _FADE_S
         self._plan = plan
         self._runner = runner
         self._return_view = return_view
@@ -322,6 +339,8 @@ class SimulationLoadingView(arcade.View):
     def on_update(self, delta_time: float) -> None:
         self._pump()
         self._idle_s += delta_time
+        self._driver_fade_s = min(self._driver_fade_s + delta_time, _FADE_S)
+        self._page_fade_s = min(self._page_fade_s + delta_time, _FADE_S)
         if self._idle_s >= _AUTO_STEP_S:
             self._step_driver(1)
 
@@ -907,7 +926,9 @@ class SimulationLoadingView(arcade.View):
                 self._portraits[key] = None
         return self._portraits[key]
 
-    def _draw_bust(self, name: str, left: float, bottom: float, side: float) -> None:
+    def _draw_bust(
+        self, name: str, left: float, bottom: float, side: float, alpha: int = 255
+    ) -> None:
         """Busto recortado de ``name``, ou a silhueta cinza se nao houver foto."""
 
         pixels = self._canvas_fit().scale * self.window.get_pixel_ratio()
@@ -919,7 +940,9 @@ class SimulationLoadingView(arcade.View):
             texture = self._bust(generic, size) if generic.is_file() else None
         if texture is None:
             texture = self._bust(None, size)
-        arcade.draw_texture_rect(texture, arcade.LBWH(left, bottom, side, side))
+        arcade.draw_texture_rect(
+            texture, arcade.LBWH(left, bottom, side, side), alpha=alpha
+        )
 
     def _draw_logo(
         self, team: str, rect, alpha: int = 255, align_left: bool = False
@@ -978,11 +1001,26 @@ class SimulationLoadingView(arcade.View):
         position = self._driver_index + 1
         name = str(entry.get("driver_name", ""))
         team_name = str(entry.get("team_name", ""))
+        if self._driver_index != self._shown_driver:
+            if self._shown_driver is not None:
+                self._previous_driver = self._shown_driver
+                self._driver_fade_s = 0.0
+            self._shown_driver = self._driver_index
+        progress = fade_progress(self._driver_fade_s)
+        slide = (1 - progress) * _SLIDE
+        # O anterior some na primeira metade, para os rostos nao se misturarem.
+        leaving = max(0.0, 1 - 2 * progress)
+        previous = self._previous_driver
+        if leaving and previous is not None and previous < len(self._grid):
+            old = self._grid[previous]
+            self._draw_watermark(str(old.get("team_name", "")), leaving)
+            self._draw_bust(
+                str(old.get("driver_name", "")), 62, 286, 290, round(255 * leaving)
+            )
+        alpha = round(255 * progress)
         # Marca d'agua translucida no canto superior esquerdo, atras da cabeca.
-        self._draw_logo(
-            team_name, (46, 462, 196, 140), alpha=130, align_left=True
-        )
-        self._draw_bust(name, 62, 286, 290)
+        self._draw_watermark(team_name, progress)
+        self._draw_bust(name, 62 + slide, 286, 290, alpha)
         if name in self._photos:
             # Credito da fonte, sob a foto.
             self._draw_text(
@@ -990,7 +1028,7 @@ class SimulationLoadingView(arcade.View):
                 self._photos[name].credit,
                 207,
                 283,
-                SECONDARY_TEXT_COLOR,
+                _faded(SECONDARY_TEXT_COLOR, alpha),
                 7.5,
                 width=270,
                 multiline=True,
@@ -1000,7 +1038,7 @@ class SimulationLoadingView(arcade.View):
             )
 
         info_x, info_w = 336, 300
-        if self._draw_logo(team_name, (info_x, 542, 52, 32)):
+        if self._draw_logo(team_name, (info_x, 542, 52, 32), alpha):
             text_x = info_x + 62
         else:
             draw_card(info_x, 546, 6, 24, color)
@@ -1008,18 +1046,20 @@ class SimulationLoadingView(arcade.View):
         team = self._text(
             "driver-team",
             str(entry.get("team_name", "")).upper(),
-            PRIMARY_TEXT_COLOR,
+            _faded(PRIMARY_TEXT_COLOR, alpha),
             13,
             bold=True,
             anchor_y="center",
         )
         self._fit_label(team, info_x + info_w - text_x, 13)
-        self._draw_label(team, text_x, 558)
+        self._draw_label(team, text_x + slide, 558)
         first, _, rest = str(entry.get("driver_name", "")).partition(" ")
         for key, value, y in (("driver-first", first, 500), ("driver-last", rest, 460)):
-            text = self._text(key, value, PRIMARY_TEXT_COLOR, 29, bold=True)
+            text = self._text(
+                key, value, _faded(PRIMARY_TEXT_COLOR, alpha), 29, bold=True
+            )
             self._fit_label(text, info_w, 29)
-            self._draw_label(text, info_x, y)
+            self._draw_label(text, info_x + slide, y)
         arcade.draw_line(info_x, 436, info_x + info_w, 436, PANEL_BORDER_COLOR, 1)
         self._draw_text(
             "driver-position-label",
@@ -1032,9 +1072,9 @@ class SimulationLoadingView(arcade.View):
         self._draw_text(
             "driver-position",
             f"{position}º",
-            info_x,
+            info_x + slide,
             336,
-            ACCENT_COLOR,
+            _faded(ACCENT_COLOR, alpha),
             62,
             bold=True,
             italic=True,
@@ -1042,8 +1082,21 @@ class SimulationLoadingView(arcade.View):
         )
         self._draw_carousel()
 
+    def _draw_watermark(self, team: str, strength: float) -> None:
+        self._draw_logo(
+            team, (46, 462, 196, 140), alpha=round(130 * strength), align_left=True
+        )
+
     def _draw_carousel(self) -> None:
         rects = self._rects()
+        page = self._page_start()
+        if page != self._shown_page:
+            if self._shown_page is not None:
+                self._page_fade_s = 0.0
+            self._shown_page = page
+        progress = fade_progress(self._page_fade_s)
+        alpha = round(255 * progress)
+        slide = (1 - progress) * _SLIDE
         for index, (x, y, w, h) in self._tile_rects():
             entry = self._grid[index]
             selected = index == self._driver_index
@@ -1055,15 +1108,15 @@ class SimulationLoadingView(arcade.View):
             )
             tile_name = str(entry.get("driver_name", ""))
             self._draw_logo(
-                str(entry.get("team_name", "")), (x + w - 38, y + h - 29, 34, 24)
+                str(entry.get("team_name", "")), (x + w - 38 + slide, y + h - 29, 34, 24), alpha
             )
-            self._draw_bust(tile_name, x + 2, y + 29, 72)
+            self._draw_bust(tile_name, x + 2 + slide, y + 29, 72, alpha)
             self._draw_text(
                 f"tile-p:{index % _CAROUSEL_SIZE}",
                 f"{index + 1}º",
-                x + 7,
+                x + 7 + slide,
                 y + h - 15,
-                SECONDARY_TEXT_COLOR,
+                _faded(SECONDARY_TEXT_COLOR, alpha),
                 11,
                 bold=True,
                 italic=True,
@@ -1073,13 +1126,13 @@ class SimulationLoadingView(arcade.View):
             name = self._text(
                 f"tile-n:{index % _CAROUSEL_SIZE}",
                 short_name(str(entry.get("driver_name", ""))),
-                PRIMARY_TEXT_COLOR,
+                _faded(PRIMARY_TEXT_COLOR, alpha),
                 10,
                 anchor_x="center",
                 anchor_y="center",
             )
             self._fit_label(name, w - 10, 10)
-            self._draw_label(name, x + w / 2, y + 16)
+            self._draw_label(name, x + w / 2 + slide, y + 16)
         for key, symbol in (("driver_prev", "‹"), ("driver_next", "›")):
             self._draw_arrow(key, symbol, rects[key])
         pages = (len(self._grid) + _CAROUSEL_SIZE - 1) // _CAROUSEL_SIZE
@@ -1274,6 +1327,10 @@ class SimulationLoadingView(arcade.View):
             "eye" if ready else None,
             PRIMARY_TEXT_COLOR if ready else SECONDARY_TEXT_COLOR,
         )
+
+
+def _faded(color: tuple, alpha: int) -> tuple:
+    return (*color[:3], alpha)
 
 
 def _logo_texture(path, box: tuple[int, int]) -> arcade.Texture:

@@ -6,6 +6,7 @@ import unittest
 
 from frontend.arcade.race_launcher import LaunchProgress
 from frontend.arcade.simulation_loading_view import (
+    fade_progress,
     next_index,
     progress_fraction,
     progress_text,
@@ -79,6 +80,11 @@ class CarouselTest(unittest.TestCase):
 
 
 class DriverSpotlightTest(unittest.TestCase):
+    def test_fade_goes_smoothly_from_zero_to_one(self) -> None:
+        self.assertEqual(fade_progress(0.0), 0.0)
+        self.assertEqual(fade_progress(10.0), 1.0)
+        self.assertLess(fade_progress(0.1), fade_progress(0.3))
+
     def test_short_name_keeps_initial_and_last_name(self) -> None:
         self.assertEqual(short_name("Mário de Araújo Cabral"), "M. Cabral")
         self.assertEqual(short_name("Senna"), "Senna")
